@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 
 // Procedural neuron morphologies (units: mm, soma at origin, +Y = apical / toward the pia).
 // Shapes follow textbook descriptions of each cell class; they are illustrative
@@ -246,8 +247,14 @@ export const PROTOTYPES = [
 ];
 
 // ---------------------------------------------------------------- geometry
-function somaGeometry(soma, detail) {
-  const g = new THREE.IcosahedronGeometry(1, detail);
+function somaGeometry(soma, detail, inspect) {
+  let g = new THREE.IcosahedronGeometry(1, inspect ? 12 : detail);
+  if (inspect) {
+    // Weld before shrinking to millimeters so adjacent faces share smooth normals.
+    g.deleteAttribute('normal');
+    g.deleteAttribute('uv');
+    g = mergeVertices(g);
+  }
   const p = g.attributes.position;
   for (let i = 0; i < p.count; i++) {
     let x = p.getX(i), y = p.getY(i), z = p.getZ(i);
@@ -264,27 +271,58 @@ function somaGeometry(soma, detail) {
     } else {
       y *= soma.stretch;
     }
-    p.setXYZ(i, x * soma.radius, y * soma.radius, z * soma.radius);
+    const r = inspect ? soma.radius * (1 + .031 * Math.sin(6*x + 2*y) * Math.cos(7*z - y)
+      + .016 * Math.cos(13*y + 5*z) * Math.sin(7*x + 4*z)) : soma.radius;
+    p.setXYZ(i, x * r, y * r, z * r);
   }
   g.computeVertexNormals();
   return g;
 }
 
-export function buildNeuronGeometry(B, { radial = 6, somaDetail = 2, nucleus = false, minRadius = 0, radiusScale = 1, radiusMin = 0, terminalBranch = null } = {}) {
+// Round the ends of each sheath down to the exposed axon. Extra rings are
+// confined to the first and last few micrometers of the inspected internode.
+function sheathRings(br) {
+  const last = br.pts.length - 1;
+  const step = (br.dist1 - br.dist0) / last;
+  const width = Math.min(.0058, step * .94);
+  const rings = [];
+  const add = (index, side, t) => {
+    const offset = width * t / step * side;
+    const p = br.pts[index].clone().lerp(br.pts[index + side], Math.abs(offset));
+    const r = .39 + .61 * Math.sin(Math.sqrt(t) * Math.PI / 2);
+    rings.push({ p, u: (index + offset) / last, r: br.radii[index] * r });
+  };
+  const steps = [0, .015, .055, .13, .24, .4, .62, 1];
+  for (const t of steps) add(0, 1, t);
+  for (let i = 1; i < last; i++) rings.push({ p: br.pts[i], u: i / last, r: br.radii[i] });
+  for (const t of steps.reverse()) add(last, -1, t);
+  return rings;
+}
+
+export function buildNeuronGeometry(B, { radial = 6, somaDetail = 2, nucleus = false, minRadius = 0, radiusScale = 1, radiusMin = 0, terminalBranch = null, distant = false } = {}) {
   const pos = [], nrm = [], dist = [], part = [], idx = [];
-  const push = (p, n, d, pt) => { pos.push(p.x, p.y, p.z); nrm.push(n.x, n.y, n.z); dist.push(d); part.push(pt); return pos.length / 3 - 1; };
+  // Only one inspected cell needs local fiber coordinates and physical radii.
+  const surface = terminalBranch ? [] : null;
+  const inspect = !!surface && !distant;
+  const push = (p, n, d, pt, radius, x = 0, y = 0, edge = 0) => {
+    pos.push(p.x, p.y, p.z);
+    nrm.push(n.x, n.y, n.z);
+    dist.push(d);
+    part.push(pt);
+    if (surface) surface.push(x, y, edge, radius);
+  };
   // soma
-  const sg = somaGeometry(B.soma, somaDetail);
+  const sg = somaGeometry(B.soma, somaDetail, inspect);
   const sp = sg.attributes.position, sn = sg.attributes.normal;
   const base = pos.length / 3;
-  for (let i = 0; i < sp.count; i++) push(V(sp.getX(i), sp.getY(i), sp.getZ(i)), V(sn.getX(i), sn.getY(i), sn.getZ(i)), 0, PART.soma);
+  for (let i = 0; i < sp.count; i++) push(V(sp.getX(i), sp.getY(i), sp.getZ(i)), V(sn.getX(i), sn.getY(i), sn.getZ(i)), 0, PART.soma, B.soma.radius);
   const si = sg.index ? sg.index.array : [...Array(sp.count).keys()];
   for (let i = 0; i < si.length; i++) idx.push(base + si[i]);
   if (nucleus) {
-    const ng = new THREE.IcosahedronGeometry(B.soma.radius * 0.45, 2);
+    const ng = new THREE.SphereGeometry(B.soma.radius * .45, inspect ? 56 : 14, inspect ? 36 : 10);
     const np = ng.attributes.position, nn = ng.attributes.normal;
     const b2 = pos.length / 3;
-    for (let i = 0; i < np.count; i++) push(V(np.getX(i), np.getY(i) + B.soma.radius * 0.05, np.getZ(i)), V(nn.getX(i), nn.getY(i), nn.getZ(i)), 0, PART.nucleus);
+    for (let i = 0; i < np.count; i++) push(V(np.getX(i), np.getY(i) + B.soma.radius * 0.05, np.getZ(i)), V(nn.getX(i), nn.getY(i), nn.getZ(i)), 0, PART.nucleus, B.soma.radius * .45);
     const ni = ng.index ? ng.index.array : [...Array(np.count).keys()];
     for (let i = 0; i < ni.length; i++) idx.push(b2 + ni[i]);
   }
@@ -292,7 +330,8 @@ export function buildNeuronGeometry(B, { radial = 6, somaDetail = 2, nucleus = f
   let branchStart = 0, branchEnd = 0;
   const T = V(), N = V(), Bn = V(), prevT = V(), tmp = V();
   for (const br of B.branches) {
-    const pts = br.pts;
+    const sheath = inspect && br.part === PART.myelin ? sheathRings(br) : null;
+    const pts = sheath ? sheath.map(ring => ring.p) : br.pts;
     const n = pts.length;
     if (br.radii[0] < minRadius) continue;
     const segs = br.part === PART.myelin ? radial + 2 : br.radii[0] < 0.0009 ? Math.max(4, radial - 2) : radial;
@@ -307,19 +346,56 @@ export function buildNeuronGeometry(B, { radial = 6, somaDetail = 2, nucleus = f
       }
       Bn.crossVectors(T, N).normalize();
       prevT.copy(T);
-      let rad = Math.max(br.radii[i] * radiusScale, radiusMin);
-      if (br.part === PART.myelin) {
+      let rad = Math.max((sheath ? sheath[i].r : br.radii[i]) * radiusScale, radiusMin);
+      if (br.part === PART.myelin && !sheath) {
         // rounded internode ends (paranodes)
         const u = i / (n - 1);
         rad *= 0.55 + 0.45 * Math.sin(Math.min(1, Math.min(u, 1 - u) * 6) * Math.PI / 2);
       }
-      if (i === n - 1 && br.part === PART.dendrite) rad *= 0.6;
-      const d = (br.dist0 + (br.dist1 - br.dist0) * (i / (n - 1))) * br.sign;
+      if (!surface && i === n - 1 && br.part === PART.dendrite) rad *= 0.6;
+      const u = sheath ? sheath[i].u : i / (n - 1);
+      const d = (br.dist0 + (br.dist1 - br.dist0) * u) * br.sign;
+      const edge = br.part === PART.myelin ? Math.min(u, 1 - u) * (br.dist1 - br.dist0) : 0;
+      const center = pts[i].clone();
+      if (surface && br.dist0 === 0 && i === 0) {
+        // Tuck open tube roots into the cytoplasm, outside the nucleus.
+        center.setLength(B.soma.radius * .68);
+        if (B.soma.shape === 'pyramid' && center.y < 0) center.y *= 1.6;
+        rad *= .89;
+      } else if (surface && !i && (br.part === PART.dendrite || br.part === PART.axon)) {
+        center.addScaledVector(T, -.65 * rad);
+      }
+      let slope = 0;
+      if (sheath) {
+        const dr = sheath[Math.min(i+1,n-1)].r - sheath[Math.max(i-1,0)].r;
+        slope = dr * radiusScale / a.distanceTo(b);
+      }
       for (let s = 0; s < segs; s++) {
         const ang = (s / segs) * Math.PI * 2;
         const c = Math.cos(ang), sn2 = Math.sin(ang);
         const nn = V(N.x * c + Bn.x * sn2, N.y * c + Bn.y * sn2, N.z * c + Bn.z * sn2);
-        push(V(pts[i].x + nn.x * rad, pts[i].y + nn.y * rad, pts[i].z + nn.z * rad), nn, d, br.part);
+        const width = surface ? rad * (1 + .035 * Math.sin(ang*3 + d*250) + .018 * Math.cos(ang*5 - d*526)) : rad;
+        const p = center.clone().addScaledVector(nn, width);
+        if (sheath) nn.addScaledVector(T, -slope).normalize();
+        const root = br.dist0 === 0 && !i;
+        push(p, nn, d, br.part, rad, c, sn2, root ? -1 : edge);
+      }
+    }
+    // Cap open dendrite tips with a rounded continuation at forks.
+    if (inspect && br.part === PART.dendrite) {
+      const radius = br.radii.at(-1) * radiusScale;
+      const end = pts.at(-1);
+      const tip = n * segs + start;
+      for (let j = 1; j <= 3; j++) {
+        const angle = j * Math.PI / 6;
+        for (let k = 0; k < segs; k++) {
+          const a = 2 * Math.PI * k / segs;
+          const x = Math.cos(a)*Math.cos(angle), y = Math.sin(a)*Math.cos(angle);
+          const normal = T.clone().multiplyScalar(Math.sin(angle)).addScaledVector(N,x).addScaledVector(Bn,y);
+          const v = tip + (j-2)*segs + k, next = v + (k+1 === segs ? 1-segs : 1);
+          push(end.clone().addScaledVector(normal,radius), normal, -br.dist1, br.part, radius,x,y);
+          idx.push(v, next, v+segs, next, next+segs, v+segs);
+        }
       }
     }
     if (br === terminalBranch) { branchStart = start; branchEnd = pos.length / 3; }
@@ -330,10 +406,11 @@ export function buildNeuronGeometry(B, { radial = 6, somaDetail = 2, nucleus = f
   }
   // boutons
   for (const bt of B.boutons) {
-    const g = new THREE.IcosahedronGeometry(Math.max(bt.r * radiusScale, radiusMin * 1.6), 1);
+    const radius = Math.max(bt.r * radiusScale, radiusMin * 1.6);
+    const g = new THREE.IcosahedronGeometry(radius, inspect ? 3 : 1);
     const gp = g.attributes.position, gn = g.attributes.normal;
     const b0 = pos.length / 3;
-    for (let i = 0; i < gp.count; i++) push(V(gp.getX(i) + bt.p.x, gp.getY(i) + bt.p.y, gp.getZ(i) + bt.p.z), V(gn.getX(i), gn.getY(i), gn.getZ(i)), bt.dist, PART.bouton);
+    for (let i = 0; i < gp.count; i++) push(V(gp.getX(i) + bt.p.x, gp.getY(i) + bt.p.y, gp.getZ(i) + bt.p.z), V(gn.getX(i), gn.getY(i), gn.getZ(i)), bt.dist, PART.bouton, radius);
     const gi = g.index ? g.index.array : [...Array(gp.count).keys()];
     for (let i = 0; i < gi.length; i++) idx.push(b0 + gi[i]);
   }
@@ -342,7 +419,13 @@ export function buildNeuronGeometry(B, { radial = 6, somaDetail = 2, nucleus = f
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
   geo.setAttribute('aDist', new THREE.Float32BufferAttribute(dist, 1));
   geo.setAttribute('aPart', new THREE.Float32BufferAttribute(part, 1));
-  if (terminalBranch) {
+  if (surface) {
+    geo.setAttribute('aSurface', new THREE.Float32BufferAttribute(surface, 4));
+    // Opaque interior, then the translucent cell membrane. Only the soma
+    // needs a second face for the background depth used by the fog pass.
+    geo.addGroup(si.length, idx.length - si.length, 0);
+    geo.addGroup(0, si.length, 1);
+    geo.addGroup(0, si.length, 2);
     const mask = new Uint8Array(part.length);
     mask.fill(1, branchStart, branchEnd);
     geo.setAttribute('aTerminalBranch', new THREE.BufferAttribute(mask, 1));

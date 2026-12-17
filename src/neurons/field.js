@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { buildPrototypes, TYPE, PART, rng } from './morphology.js';
-import { DEFORM } from '../gfx/glsl.js';
+import { DEFORM, NOISE } from '../gfx/glsl.js';
 import { shared } from '../brain/tissueMaterial.js';
 
 // ---------------------------------------------------------------------------------------------
@@ -231,8 +231,10 @@ out float vAct;
 out float vPhase;
 out float vRate;
 flat out int vType;
+out vec4 vTissue;
 void main() {
   mat4 im = instanceMatrix;
+  vTissue = vec4(position, length(im[0].xyz) * .001 * uPixel);
   vec3 c = (im * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
   // keep thin processes at least ~half a pixel wide so they never shimmer: inflate along the tube normal
   vec3 cw0 = (modelMatrix * vec4(c, 1.0)).xyz;
@@ -268,6 +270,8 @@ void main() {
 
 const MESH_FRAG = /* glsl */ `
 precision highp float;
+${NOISE}
+in vec4 vTissue;
 out highp vec4 fragColor;
 uniform float uTime;
 uniform vec3 uKeyDir;
@@ -344,6 +348,14 @@ void main() {
   float rim = pow(1.0 - NoV, 1.5);
   vec3 col = tint * emis * (0.3 + rim * 1.25 + ndl * 0.25);
   col += tint * body * ndl * 0.18;
+  // A single octave only on nearby, unselected cells. Sprites and the
+  // atlas keep their original low-cost path, even at full population.
+  float coverage = vTissue.w / max(depth, .00001);
+  if (uFocusFade > .5 && coverage > 1.6) {
+    vec4 grain = noised(vTissue.xyz * 545.);
+    float strength = smoothstep(1.6, 6., coverage);
+    col *= 1. + strength * (.85*grain.x + .08*grain.y);
+  }
   float sceneD = linDepth(texture(uDepth, gl_FragCoord.xy / uDepthRes).x);
   float thick = vViewZ - sceneD;
   float att = thick > 0.0 ? exp(-thick / uScatter) : 1.0;

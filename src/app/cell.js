@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { buildNeuronGeometry, PART, TYPE, rng } from '../neurons/morphology.js';
 import { TYPE_COLORS } from '../neurons/field.js';
+import { CELL_SURFACE } from '../neurons/cellSurface.js';
 import { Synapse } from './synapse.js';
 import { shared } from '../brain/tissueMaterial.js';
 
@@ -29,32 +30,45 @@ const LESSON = [
 ];
 
 const VERT = /* glsl */ `
+in vec4 aSurface;
+out vec4 vSurface;
+out vec3 vLocal;
+out float vScale;
 in float aDist;
 in float aPart; in float aTerminalBranch;
 flat out float vBranch;
 out vec3 vN; out vec3 vW; out float vDist; out float vPart;
 void main() {
-  vec4 wp = modelMatrix * vec4(position, 1.0);
+  vec4 local = vec4(position, 1.);
+  vec3 norm = normal;
+  #ifdef USE_INSTANCING
+    local = instanceMatrix * local;
+    norm = mat3(instanceMatrix) * norm;
+  #endif
+  vSurface = aSurface;
+  vLocal = position;
+  vScale = length(modelMatrix[0].xyz);
+  vec4 wp = modelMatrix * local;
   vBranch = aTerminalBranch;
-  vW = wp.xyz; vN = normalize(mat3(modelMatrix) * normal); vDist = aDist; vPart = aPart;
+  vW = wp.xyz; vN = normalize(transpose(mat3(viewMatrix)) * normalMatrix * norm); vDist = aDist; vPart = aPart;
   gl_Position = projectionMatrix * viewMatrix * wp;
 }`;
 const FRAG = /* glsl */ `
 precision highp float;
 out highp vec4 fragColor;
-uniform vec3 uColor; uniform float uTime; uniform float uStep; uniform float uStepT; uniform float uFront; uniform float uPass; uniform vec3 uKeyDir;
+uniform vec3 uColor; uniform float uTime; uniform float uStep; uniform float uStepT; uniform float uFront; uniform vec3 uKeyDir;
 uniform float uHighlight[10];
 uniform vec4 uTerminal;
 flat in float vBranch;
 in vec3 vN; in vec3 vW; in float vDist; in float vPart;
+${CELL_SURFACE}
 void main() {
   int part = int(vPart + 0.5);
   bool soma = part == 0;
   float focus = uTerminal.w > 0.0 ? smoothstep(.86, .985, uStep < 3.5 ? uStepT : 1.) : 0.;
   if (uTerminal.w > 0.0 && (part == 5 || vBranch > 0.5) && distance(vW, uTerminal.xyz) < uTerminal.w) discard;
   if (vBranch < .5 && focus >= 1.) discard;
-  if (uPass < 0.5 && soma) discard;
-  if (uPass > 0.5 && !soma) discard;
+
   vec3 N = normalize(vN); vec3 V = normalize(cameraPosition - vW);
   if (dot(N, V) < 0.0) N = -N;
   float NoV = clamp(dot(N, V), 0.0, 1.0);
@@ -70,6 +84,11 @@ void main() {
   vec3 col = albedo * (0.3 + ndl * 0.85);
   col += vec3(1.0) * pow(clamp(dot(reflect(-V, N), uKeyDir), 0.0, 1.0), 48.0) * 0.5;
   col += base * fres * 0.9;
+  // Skip expensive texture samples on distant or subpixel branches.
+  float pixels = uPixel * vSurface.w * vScale / max(.00001, distance(cameraPosition, vW));
+  float detail = smoothstep(2.5, 11., pixels);
+  float stain;
+  col = cellSurface(part, col + base * emis, N, V, detail, stain);
   // lesson animation
   float sig = 0.0;
   if (uStep < 0.0) sig = 0.0;
@@ -82,11 +101,17 @@ void main() {
     if (part == 2 || part == 3) sig = exp(-delta * delta) * 1.4;
   }
   else if (vBranch > .5) sig = 1.4 * (1. - smoothstep(0.,.14,uStepT)) * (1. - step(4.5,uStep));
-  col += vec3(1.0, 0.7, 0.35) * sig;
-  col += base * emis + base * hl * (0.5 + 0.3 * sin(uTime * 4.0));
+  col += vec3(1.0, 0.7, 0.35) * sig * mix(1., .56 + .38*fres, detail);
+  col += base * hl * (0.5 + 0.3 * sin(uTime * 4.0));
   float a = 1.0;
-  if (soma) { a = 0.32 + fres * 0.6; col *= 1.1; }
-  if (vBranch > .5) col = mix(col, vec3(.79,.24,.086) * (.32 + ndl) + fres * vec3(1.,.52,.33), focus * .88);
+  if (soma) {
+    #ifdef FLIP_SIDED
+      col *= .59;
+    #else
+      a = .12 + fres * .6 + .29 * stain;
+    #endif
+  }
+  if (vBranch > .5) col = mix(col, vec3(.79,.24,.086) * (.32 + ndl) + fres * vec3(1.,.52,.33), focus * .88 * (1. - detail * .38));
   fragColor = vec4(col, vBranch > .5 ? a : a * (1. - focus));
 }`;
 
@@ -103,6 +128,12 @@ export function terminalPath(builder) {
   return path;
 }
 
+// Use a conservative near bound so flying along a long axon keeps the
+// local geometry detailed even if the cell body is behind the camera.
+export function needsCloseMesh(nearDepth, pixelsPerUnit, somaRadius, wasClose) {
+  return nearDepth <= 0 || somaRadius * pixelsPerUnit > nearDepth * (wasClose ? 6 : 8);
+}
+
 export class CellView {
   constructor(app) {
     this.app = app;
@@ -113,11 +144,17 @@ export class CellView {
     this.group.visible = false;
     app.engine.scene.add(this.group);
     this.uniforms = {
-      uTerminal: { value: new THREE.Vector4(0, 0, 0, 0) }, uColor: { value: new THREE.Color() }, uTime: shared.uTime, uStep: { value: -1 }, uStepT: { value: 0 }, uFront: { value: 0 }, uPass: { value: 0 },
+      uTerminal: { value: new THREE.Vector4(0, 0, 0, 0) }, uColor: { value: new THREE.Color() }, uTime: shared.uTime, uStep: { value: -1 }, uStepT: { value: 0 }, uFront: { value: 0 }, uPixel: app.neurons.uniforms.uPixel, uDetail: shared.uDetail,
       uKeyDir: shared.uKeyDir, uHighlight: { value: new Array(10).fill(0) },
     };
-    this.matOpaque = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, uniforms: { ...this.uniforms, uPass: { value: 0 } }, vertexShader: VERT, fragmentShader: FRAG });
-    this.matSoma = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, uniforms: { ...this.uniforms, uPass: { value: 1 } }, vertexShader: VERT, fragmentShader: FRAG, transparent: true, depthWrite: false });
+    const shader = { glslVersion: THREE.GLSL3, uniforms: this.uniforms, vertexShader: VERT, fragmentShader: FRAG };
+    this.matOpaque = new THREE.ShaderMaterial(shader);
+    this.bounds = new THREE.Sphere();
+    this.materials = [
+      this.matOpaque,
+      new THREE.ShaderMaterial({ ...shader, side: THREE.BackSide }),
+      new THREE.ShaderMaterial({ ...shader, transparent: true, depthWrite: false }),
+    ];
     this.labelRoot = document.createElement('div');
     this.labelRoot.className = 'labels cell-labels';
     document.body.appendChild(this.labelRoot);
@@ -188,14 +225,17 @@ export class CellView {
     const proto = field.prototypes[pi];
     const B = proto.builder;
     this.axon = terminalPath(B);
-    const geo = buildNeuronGeometry(B, { terminalBranch: this.axon.at(-1), radial: 16, somaDetail: 4, nucleus: true, radiusScale: 1.7 });
+    const options = { terminalBranch: this.axon.at(-1), nucleus: true, radiusScale: 1.7 };
+    const geo = buildNeuronGeometry(B, { ...options, radial: 18 });
     const color = TYPE_COLORS[proto.type];
     this.uniforms.uColor.value.setRGB(...color);
-    const body = new THREE.Mesh(geo, this.matOpaque);
-    const soma = new THREE.Mesh(geo, this.matSoma);
-    soma.renderOrder = 10;
     const holder = new THREE.Group();
-    holder.add(body, soma);
+    const body = new THREE.Mesh(geo, this.materials);
+    body.renderOrder = 10;
+    const distant = new THREE.Mesh(buildNeuronGeometry(B, { ...options, distant: true }), this.materials);
+    distant.renderOrder = body.renderOrder;
+    distant.visible = false;
+    holder.add(body, distant);
     holder.matrixAutoUpdate = false;
     holder.matrix.copy(matrix);
     // spines on dendrites
@@ -210,7 +250,7 @@ export class CellView {
     field.hidden = { part: P.part.id, x: t.x, y: t.y, z: t.z };
     field.focusFade.value = 0.12;
     field.rebuild();
-    this.active = { proto, builder: B, holder, part: P.part, matrix: matrix.clone(), scale: s };
+    this.active = { proto, builder: B, holder, body, distant, spines, part: P.part, matrix: matrix.clone(), scale: s };
     this.anchors = this.computeAnchors(B, proto);
     this.app.select(null);
     this.emit('open');
@@ -289,10 +329,13 @@ export class CellView {
       for (let i = 1; i < br.pts.length; i++) if (r() < 0.55) pts.push({ p: br.pts[i], rad: br.radii[i] * 1.7, dir: br.pts[i].clone().sub(br.pts[i - 1]).normalize() });
     }
     if (!pts.length) return null;
-    const g = new THREE.CapsuleGeometry(0.0006, 0.0016, 2, 6);
-    g.translate(0, 0.0014, 0);
-    const mat = new THREE.MeshBasicMaterial({ color: new THREE.Color(...TYPE_COLORS[0]).multiplyScalar(0.55) });
-    const im = new THREE.InstancedMesh(g, mat, pts.length);
+    const profile = [[.33,0],[.26,.65],[.24,1.46],[.52,1.8],[.7,2.15],[.62,2.55],[.38,2.76],[0,2.82]];
+    const g = new THREE.LatheGeometry(profile.map(([x,y]) => new THREE.Vector2(x*.001,y*.001)), 8);
+    const n = g.attributes.position.count;
+    g.setAttribute('aPart', new THREE.BufferAttribute(new Float32Array(n).fill(PART.spine), 1));
+    g.setAttribute('aSurface', new THREE.Float32BufferAttribute(Array.from({ length: n*4 }, (_, i) => i%4 === 3 ? .0007 : 0), 4));
+    for (const key of ['aDist','aTerminalBranch']) g.setAttribute(key, new THREE.BufferAttribute(new Float32Array(n), 1));
+    const im = new THREE.InstancedMesh(g, this.matOpaque, pts.length);
     const M = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
     pts.forEach((s, i) => {
       const side = new THREE.Vector3(r() - 0.5, r() - 0.5, r() - 0.5).cross(s.dir).normalize();
@@ -411,7 +454,7 @@ export class CellView {
     const materials = new Set();
     const dispose = obj => {
       if (obj.geometry) geometries.add(obj.geometry);
-      if (obj.material && obj.material !== this.matOpaque && obj.material !== this.matSoma) materials.add(obj.material);
+      if (obj.material && obj.material !== this.matOpaque && obj.material !== this.materials) materials.add(obj.material);
       if (obj.isInstancedMesh) obj.dispose();
     };
     this.group.traverse(dispose);
@@ -463,7 +506,20 @@ export class CellView {
       }
       for (let i = 0; i < 10; i++) this.uniforms.uHighlight.value[i] = 0;
     }
+    this.updateDetail();
     this.renderLabels();
+  }
+
+  updateDetail() {
+    const { holder, body, distant, builder, scale, spines } = this.active;
+    holder.updateWorldMatrix(true, false);
+    this.bounds.copy(body.geometry.boundingSphere).applyMatrix4(holder.matrixWorld);
+    const near = this.bounds.distanceToPoint(this.app.engine.camera.position);
+    const pixels = this.uniforms.uPixel.value * Math.max(scale.x, scale.y, scale.z);
+    const close = needsCloseMesh(near, pixels, builder.soma.radius, body.visible);
+    body.visible = close;
+    distant.visible = !close;
+    if (spines) spines.visible = close && near < .0014 * pixels && !(this.lesson?.stage >= 4);
   }
 
   renderLabels() {
