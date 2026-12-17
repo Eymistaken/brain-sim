@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<meta name="theme-color" content="#09080a" />
+<meta name="description" content="Gerçek bilimsel atlas verisinden üretilmiş, dokunmatik destekli etkileşimli 3B insan beyni: bölgeler, işlevler, sinyal süreçleri ve hücre düzeyine kadar yakınlaştırma." />
+<title>Beyin — etkileşimli insan beyni atlası</title>
+<link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+<link rel="preload" href="./data/brain.json" as="fetch" crossorigin />
+<link rel="preload" href="./data/brain-lite.bin" as="fetch" crossorigin />
+<style>html,body{margin:0;background:#09080a;color:#efe7e1;overflow:hidden;height:100%}</style>
+</head>
+<body>
+<canvas id="scene" aria-label="Üç boyutlu beyin modeli"></canvas>
+<div class="loading" id="loading"><div class="in"><h1>Beyin<em>.</em></h1><div class="line"><i style="width:2%"></i></div><small>Yükleniyor</small></div></div>
+<noscript><p style="padding:24px;font-family:sans-serif">Bu uygulama JavaScript ve WebGL2 gerektirir.</p></noscript>
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>

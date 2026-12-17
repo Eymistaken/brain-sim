@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="theme-color" content="#09080a" />
+<link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+<title>Kaynaklar ve lisanslar — Beyin</title>
+<style>
+  :root { color-scheme: dark; --ink: #0a0909; --text: #f0e9e3; --muted: #aaa099; --faint: #756c67; --line: rgba(255, 236, 224, 0.1); --accent: #f39a4c; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--ink); color: var(--text); font: 16px/1.65 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 56px 22px 80px; }
+  h1 { font: 400 44px/1.1 'Fraunces', Georgia, serif; letter-spacing: -0.02em; margin: 0 0 10px; }
+  h1 em { color: var(--accent); font-style: normal; }
+  h2 { font: 500 13px/1.4 'IBM Plex Mono', ui-monospace, monospace; letter-spacing: 0.14em; text-transform: uppercase; color: var(--faint); margin: 44px 0 14px; }
+  p { color: #ddd5cf; margin: 0 0 14px; }
+  a { color: var(--accent); text-decoration: none; border-bottom: 1px dashed rgba(243, 154, 76, 0.45); }
+  .lead { color: var(--muted); font-size: 17px; }
+  .src { border-top: 1px solid var(--line); padding: 16px 0; }
+  .src b { display: block; font-weight: 600; }
+  .src small { display: block; color: var(--muted); font-size: 14px; margin-top: 4px; }
+  .src .lic { display: inline-block; margin-top: 8px; font: 500 11px 'IBM Plex Mono', monospace; letter-spacing: 0.08em; padding: 3px 8px; border: 1px solid var(--line); border-radius: 6px; color: #c9dca8; }
+  .back { display: inline-block; margin-bottom: 30px; }
+  ul { padding-left: 20px; color: #ddd5cf; }
+  li { margin-bottom: 6px; }
+</style>
+</head>
+<body>
+<main>
+  <a class="back" href="./">← Uygulamaya dön</a>
+  <h1>Kaynaklar<em>.</em></h1>
+  <p class="lead">Bu atlas, açık lisanslı bilimsel beyin verilerinden üretildi. Aşağıda her verinin nereden geldiği, lisansı ve üzerinde ne değişiklik yapıldığı yer alıyor. Uygulama eğitim amaçlıdır; tanı veya tedavi için kullanılamaz.</p>
+
+  <h2>Anatomik veriler</h2>
+  <div class="src"><b>FreeSurfer fsaverage yüzeyi (pial ve white, 164k), sulkus ve eğrilik haritaları</b>
+    <small>TemplateFlow aracılığıyla. Fischl B. ve ark., "High-resolution intersubject averaging and a coordinate system for the cortical surface", Human Brain Mapping, 1999.</small>
+    <span class="lic">FreeSurfer Software License</span></div>
+  <div class="src"><b>Desikan-Killiany kortikal bölge atlası</b>
+    <small>Desikan R.S. ve ark., NeuroImage, 2006. TemplateFlow'daki küratörlü fsaverage etiketleri.</small>
+    <span class="lic">FreeSurfer Software License</span></div>
+  <div class="src"><b>MASSP 2.0 alt-kortikal atlas</b>
+    <small>Bazin P.-L. ve ark., "Multi-contrast anatomical subcortical structures parcellation", eLife, 2020. MNI152NLin2009cAsym, 1 mm. Talamus, bazal çekirdekler, beyin sapı çekirdekleri, karıncıklar, hipokampus ve amigdala.</small>
+    <span class="lic">CC BY 4.0</span></div>
+  <div class="src"><b>Beyincik lobül atlası</b>
+    <small>Diedrichsen J. ve ark., "A probabilistic MR atlas of the human cerebellum", NeuroImage, 2009. MNI152NLin6Asym, 1 mm.</small>
+    <span class="lic">CC BY 4.0</span></div>
+  <div class="src"><b>Harvard-Oxford alt-kortikal atlası (beyin sapı ve ak madde)</b>
+    <small>FSL ile dağıtılan Harvard Center for Morphometric Analysis atlası; TemplateFlow HOSPA, eşik %25.</small>
+    <span class="lic">CC BY-SA 4.0</span></div>
+  <div class="src"><b>BodyParts3D (hipotalamus, epifiz, hipofiz)</b>
+    <small>Database Center for Life Science (DBCLS), BodyParts3D 4.0. Karıncık ve hipokampus eşleşmeleriyle MNI uzayına benzerlik dönüşümüyle hizalandı (kalan hata yaklaşık 3–5 mm).</small>
+    <span class="lic">CC BY 4.0</span></div>
+  <div class="src"><b>Uzay dönüşümü</b>
+    <small>fsaverage (MNI305) koordinatları, FreeSurfer'ın yayımladığı MNI305 → MNI152 doğrusal dönüşümüyle diğer atlaslarla aynı uzaya taşındı.</small></div>
+
+  <h2>Yapılan değişiklikler</h2>
+  <ul>
+    <li>Hacimsel etiketlerden yüzey ağları (surface nets), yumuşatma (Taubin) ve sadeleştirme ile üretildi.</li>
+    <li>Kortikal yüzeyde kıvrım tepeleri ve oluk tabanları belirginleştirildi; hacim içinde ortam ışığı (ambient occlusion) önceden hesaplandı.</li>
+    <li>Beyincik yaprakçıkları (folia), lobül sınırlarına uygun temsilî bir desen olarak eklendi.</li>
+    <li>Beyin sapı orta beyin, pons, omurilik soğanı ve omuriliğe yaklaşık düzlemlerle bölündü; omurilik atlas sınırının altına doğru uzatıldı.</li>
+    <li>Korpus kallozum Harvard-Oxford ak madde haritasının orta hat kesitinden türetildi. Beyin su kemeri ve Monro delikleri şematik olarak çizildi.</li>
+    <li>Yüzey damarları, nöronlar, sinyal akışları ve süreç animasyonları gerçek ölçümler değil, anatomiye uyumlu temsilî görselleştirmelerdir. Her yapının bilgi panelinde verinin türü belirtilir.</li>
+  </ul>
+
+  <h2>Yazılım</h2>
+  <div class="src"><b>three.js</b><small>3B çizim motoru.</small><span class="lic">MIT</span></div>
+  <div class="src"><b>three-mesh-bvh</b><small>Hızlı ışın kesişimi (seçim, yakınlaştırma).</small><span class="lic">MIT</span></div>
+  <div class="src"><b>meshoptimizer</b><small>Ağ sıkıştırma ve sadeleştirme.</small><span class="lic">MIT</span></div>
+  <div class="src"><b>Fraunces, IBM Plex Sans, IBM Plex Mono</b><small>Fontsource paketleri aracılığıyla yazı tipleri.</small><span class="lic">SIL Open Font License 1.1</span></div>
+
+  <h2>Lisans notu</h2>
+  <p>CC BY ve CC BY-SA lisanslı verilerin bu uygulamadaki türetilmiş hâlleri aynı lisans koşullarıyla paylaşılır; kaynak gösterimi bu sayfadadır. FreeSurfer verileri FreeSurfer Software License koşullarına tabidir.</p>
+</main>
+</body>
+</html>
