@@ -13,6 +13,7 @@ export class Controls extends EventTarget {
     this.target = new THREE.Vector3(0, 8, -12);
     this.yaw = 1.05;
     this.pitch = 0.18;
+    this.roll = 0;
     this.distance = 330;
     this.minDistance = 0.0025;
     this.maxDistance = 2400;
@@ -44,7 +45,8 @@ export class Controls extends EventTarget {
   update(dt) {
     if (this.anim) {
       const a = this.anim;
-      a.t = Math.min(1, a.t + dt / a.duration);
+      const rate = a.timeline ? (a.timeline.playing ? a.timeline.speed : 0) : 1;
+      a.t = Math.min(1, a.t + dt * rate / a.duration);
       const k = ease(a.t);
       this.target.lerpVectors(a.from.target, a.to.target, k);
       // distance interpolated in log space for constant perceived speed across scales
@@ -52,6 +54,7 @@ export class Controls extends EventTarget {
       let dy = a.to.yaw - a.from.yaw;
       dy = Math.atan2(Math.sin(dy), Math.cos(dy));
       this.yaw = a.from.yaw + dy * k;
+      this.roll = THREE.MathUtils.lerp(a.from.roll, a.to.roll, k);
       this.pitch = a.from.pitch + (a.to.pitch - a.from.pitch) * k;
       if (a.t >= 1) {
         this.anim = null;
@@ -106,6 +109,7 @@ export class Controls extends EventTarget {
     this.camera.position.copy(this.target).addScaledVector(dir, this.distance);
     this.camera.up.set(0, 1, 0);
     this.camera.lookAt(this.target);
+    if (this.roll) this.camera.rotateZ(this.roll);
     const d = this.distance;
     this.camera.near = Math.max(d * 0.015, 0.00025);
     this.camera.far = Math.max(d * 40, 60) + 600;
@@ -120,18 +124,19 @@ export class Controls extends EventTarget {
     this.vel.yaw = this.vel.pitch = this.vel.panX = this.vel.panY = 0;
   }
 
-  flyTo({ target, distance, yaw, pitch, duration, onArrive }) {
+  flyTo({ target, distance, yaw, pitch, roll = 0, duration, onArrive, timeline }) {
     if (target) { this.anchor.copy(target); this.anchorDist = clamp(distance ?? this.distance, this.minDistance, this.maxDistance); } // an explicit framing becomes the new resting point
-    const from = { target: this.target.clone(), distance: this.distance, yaw: this.yaw, pitch: this.pitch };
+    const from = { target: this.target.clone(), distance: this.distance, yaw: this.yaw, pitch: this.pitch, roll: this.roll };
     const to = {
       target: target ? target.clone() : this.target.clone(),
       distance: clamp(distance ?? this.distance, this.minDistance, this.maxDistance),
       yaw: yaw ?? this.yaw,
+      roll,
       pitch: clamp(pitch ?? this.pitch, -1.5605, 1.5605),
     };
     const span = Math.abs(Math.log(to.distance / from.distance)) + from.target.distanceTo(to.target) / Math.max(Math.min(from.distance, to.distance), 1) * 0.3;
     this.vel.yaw = this.vel.pitch = this.vel.panX = this.vel.panY = this.vel.zoom = 0;
-    this.anim = { from, to, onArrive, t: 0, duration: duration ?? clamp(0.9 + span * 0.18, 0.9, 2.6) };
+    this.anim = { from, to, onArrive, timeline, t: 0, duration: duration ?? clamp(0.9 + span * 0.18, 0.9, 2.6) };
   }
 
   rotateBy(dx, dy) {

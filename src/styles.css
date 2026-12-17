@@ -388,3 +388,6 @@ svg { display: block; }
   .with-info .tree .sides { margin-left: auto; }
   .with-info .flyout .seg { flex-wrap: wrap; }
 }
+@media (min-width: 1000px) and (min-height: 620px) {
+  .player:has(.volt) p { min-height: 4.65em; }
+}

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { buildNeuronGeometry, PART, TYPE, rng } from '../neurons/morphology.js';
 import { TYPE_COLORS } from '../neurons/field.js';
+import { Synapse } from './synapse.js';
 import { shared } from '../brain/tissueMaterial.js';
 
 // Close-up inspection of a single neuron: labeled parts, a step-by-step signaling lesson
@@ -22,17 +23,19 @@ const LESSON = [
   { title: 'Sinyal alınır', text: 'Diğer nöronların akson uçlarından salınan glutamat, dendritlerdeki reseptörlere bağlanır. Küçük uyarıcı potansiyeller dendritler boyunca hücre gövdesine doğru akar.', focus: 'dendrite', v: -64, d: 5 },
   { title: 'Hücre gövdesinde bütünleştirme', text: 'Yüzlerce küçük girdi toplanır. Uyarıcılar zar potansiyelini yükseltir, baskılayıcılar (GABA) düşürür. Toplam, akson tepeciğinde eşiğe yaklaşır.', focus: 'soma', v: -56, d: 5 },
   { title: 'Aksiyon potansiyeli oluşur', text: 'Eşik (≈ −55 mV) aşıldığında akson tepeciğindeki voltaja duyarlı sodyum kanalları açılır. Zar potansiyeli bir milisaniyede yaklaşık +30 mV\'a fırlar: "hep ya da hiç" kuralı.', focus: 'hillock', v: 30, d: 5 },
-  { title: 'Miyelinli akson boyunca iletim', text: 'Sinyal miyelinle yalıtılmış bölgeleri atlayıp Ranvier boğumlarında yeniden üretilir (sıçramalı iletim). Gerçekte saniyede 100 metreye kadar ulaşabilir; burada izlenebilmesi için çok yavaşlatılmıştır.', focus: 'node', v: -70, d: 6 },
-  { title: 'Akson ucunda salınım', text: 'Sinyal akson ucuna ulaşınca kalsiyum kanalları açılır. Nörotransmiter dolu kesecikler zarla kaynaşır ve içeriklerini sinaptik aralığa boşaltır.', focus: 'terminal', v: -70, d: 6, synapse: true },
-  { title: 'Sinapsta bir sonraki hücre', text: 'Nörotransmiter molekülleri aralığı geçer ve karşı hücrenin dendritik dikenindeki reseptörlere bağlanır. İyon kanalları açılır ve sinyal yeni hücrede küçük bir potansiyel olarak devam eder. Kullanılan moleküller geri alınır veya parçalanır.', focus: 'synapse', v: -70, d: 7, synapse: true },
+  { title: 'Miyelinli akson boyunca iletim', text: 'Sinyal miyelinle yalıtılmış bölgeleri atlayıp Ranvier boğumlarında yeniden üretilir (sıçramalı iletim). Gerçekte saniyede 100 metreye kadar ulaşabilir; burada izlenebilmesi için çok yavaşlatılmıştır.', focus: 'node', v: -70, d: 8 },
+  { title: 'Akson ucunda salınım', text: 'Sinyal akson ucuna ulaşınca kalsiyum kanalları açılır. Nörotransmiter dolu kesecikler zarla kaynaşır ve içeriklerini sinaptik aralığa boşaltır.', focus: 'terminal', v: -70, d: 7 },
+  { title: 'Sinapsta bir sonraki hücre', text: 'Nörotransmiter molekülleri aralığı geçer ve karşı hücrenin dendritik dikenindeki reseptörlere bağlanır. İyon kanalları açılır ve sinyal yeni hücrede küçük bir potansiyel olarak devam eder. Kullanılan moleküller geri alınır veya parçalanır.', focus: 'synapse', v: -70, d: 7 },
 ];
 
 const VERT = /* glsl */ `
 in float aDist;
-in float aPart;
+in float aPart; in float aTerminalBranch;
+flat out float vBranch;
 out vec3 vN; out vec3 vW; out float vDist; out float vPart;
 void main() {
   vec4 wp = modelMatrix * vec4(position, 1.0);
+  vBranch = aTerminalBranch;
   vW = wp.xyz; vN = normalize(mat3(modelMatrix) * normal); vDist = aDist; vPart = aPart;
   gl_Position = projectionMatrix * viewMatrix * wp;
 }`;
@@ -41,10 +44,15 @@ precision highp float;
 out highp vec4 fragColor;
 uniform vec3 uColor; uniform float uTime; uniform float uStep; uniform float uStepT; uniform float uFront; uniform float uPass; uniform vec3 uKeyDir;
 uniform float uHighlight[10];
+uniform vec4 uTerminal;
+flat in float vBranch;
 in vec3 vN; in vec3 vW; in float vDist; in float vPart;
 void main() {
   int part = int(vPart + 0.5);
   bool soma = part == 0;
+  float focus = uTerminal.w > 0.0 ? smoothstep(.86, .985, uStep < 3.5 ? uStepT : 1.) : 0.;
+  if (uTerminal.w > 0.0 && (part == 5 || vBranch > 0.5) && distance(vW, uTerminal.xyz) < uTerminal.w) discard;
+  if (vBranch < .5 && focus >= 1.) discard;
   if (uPass < 0.5 && soma) discard;
   if (uPass > 0.5 && !soma) discard;
   vec3 N = normalize(vN); vec3 V = normalize(cameraPosition - vW);
@@ -73,27 +81,26 @@ void main() {
     if (part == 4 || part == 8) sig = exp(-delta * delta) * 5.0;
     if (part == 2 || part == 3) sig = exp(-delta * delta) * 1.4;
   }
-  else { if (part == 5 || part == 2) sig = 0.6 + 0.6 * sin(uTime * 6.0); }
+  else if (vBranch > .5) sig = 1.4 * (1. - smoothstep(0.,.14,uStepT)) * (1. - step(4.5,uStep));
   col += vec3(1.0, 0.7, 0.35) * sig;
   col += base * emis + base * hl * (0.5 + 0.3 * sin(uTime * 4.0));
   float a = 1.0;
   if (soma) { a = 0.32 + fres * 0.6; col *= 1.1; }
-  fragColor = vec4(col, a);
+  if (vBranch > .5) col = mix(col, vec3(.79,.24,.086) * (.32 + ndl) + fres * vec3(1.,.52,.33), focus * .88);
+  fragColor = vec4(col, vBranch > .5 ? a : a * (1. - focus));
 }`;
 
-// translucent membrane: faint body, bright rim, like a cell-biology illustration
-function membraneMaterial(color, base = 0.1) {
-  return new THREE.ShaderMaterial({
-    glslVersion: THREE.GLSL3,
-    uniforms: { uColor: { value: new THREE.Color(color) }, uBase: { value: base } },
-    vertexShader: `out vec3 vN; out vec3 vV;
-void main() { vec4 mv = modelViewMatrix * vec4(position, 1.0); vN = normalize(normalMatrix * normal); vV = -mv.xyz; gl_Position = projectionMatrix * mv; }`,
-    fragmentShader: `precision highp float; out highp vec4 fragColor; uniform vec3 uColor; uniform float uBase; in vec3 vN; in vec3 vV;
-void main() { vec3 N = normalize(vN); float f = pow(1.0 - abs(dot(N, normalize(vV))), 2.2); fragColor = vec4(uColor * (0.35 + f * 1.8), uBase + f * 0.75); }`,
-    transparent: true,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
+// Follow one continuous path from the initial segment to a terminal bouton.
+// Matching endpoints avoids jumping between sibling branches with equal lengths.
+export function terminalPath(builder) {
+  const branches = builder.branches.filter(b => b.sign > 0);
+  let branch = branches.reduce((a, b) => a.dist1 >= b.dist1 ? a : b);
+  const path = [];
+  while (branch) {
+    path.unshift(branch);
+    branch = branches.find(b => b.dist1 === branch.dist0 && b.pts.at(-1).equals(branch.pts[0]));
+  }
+  return path;
 }
 
 export class CellView {
@@ -106,7 +113,7 @@ export class CellView {
     this.group.visible = false;
     app.engine.scene.add(this.group);
     this.uniforms = {
-      uColor: { value: new THREE.Color() }, uTime: shared.uTime, uStep: { value: -1 }, uStepT: { value: 0 }, uFront: { value: 0 }, uPass: { value: 0 },
+      uTerminal: { value: new THREE.Vector4(0, 0, 0, 0) }, uColor: { value: new THREE.Color() }, uTime: shared.uTime, uStep: { value: -1 }, uStepT: { value: 0 }, uFront: { value: 0 }, uPass: { value: 0 },
       uKeyDir: shared.uKeyDir, uHighlight: { value: new Array(10).fill(0) },
     };
     this.matOpaque = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, uniforms: { ...this.uniforms, uPass: { value: 0 } }, vertexShader: VERT, fragmentShader: FRAG });
@@ -180,7 +187,8 @@ export class CellView {
     const field = this.app.neurons;
     const proto = field.prototypes[pi];
     const B = proto.builder;
-    const geo = buildNeuronGeometry(B, { radial: 12, somaDetail: 4, nucleus: true, radiusScale: 1.7 });
+    this.axon = terminalPath(B);
+    const geo = buildNeuronGeometry(B, { terminalBranch: this.axon.at(-1), radial: 16, somaDetail: 4, nucleus: true, radiusScale: 1.7 });
     const color = TYPE_COLORS[proto.type];
     this.uniforms.uColor.value.setRGB(...color);
     const body = new THREE.Mesh(geo, this.matOpaque);
@@ -203,10 +211,7 @@ export class CellView {
     field.focusFade.value = 0.12;
     field.rebuild();
     this.active = { proto, builder: B, holder, part: P.part, matrix: matrix.clone(), scale: s };
-    this.terminal = null;
     this.anchors = this.computeAnchors(B, proto);
-    this.axon = B.branches.filter(b => [PART.hillock, PART.myelin, PART.node].includes(b.part));
-    if (!this.axon.length) this.axon = B.branches.filter(b => b.part === PART.axon).slice(0, 1);
     this.app.select(null);
     this.emit('open');
     this.frameSubject(false, true);
@@ -233,13 +238,11 @@ export class CellView {
     let target = this.world(new THREE.Vector3());
     let span = radius * 9;
     let yaw = c.yaw, pitch = c.pitch;
+    let roll = 0;
     if (stage >= 4 && this.synapse) {
-      const r = this.synapse.R * scale.x;
-      target = this.synapse.group.position.clone();
-      target.y -= r * (stage === 4 ? 0.55 : 1.1);
-      span = r * (stage === 4 ? 4.3 : 2.65);
-      pitch = 0.06;
-      yaw = 0;
+      target = this.synapse.group.localToWorld(new THREE.Vector3(0, stage === 4 ? -.61 : -1.025, 0));
+      span = this.synapse.radius * (stage === 4 ? 3.68 : 1.65);
+      ({ yaw, pitch, roll } = this.synapseAngles());
     } else if (stage != null) {
       // Look across the cell axis instead of down the axon.
       const axis = this.world(new THREE.Vector3(0, 1, 0)).sub(target).normalize();
@@ -261,17 +264,21 @@ export class CellView {
       } else if (stage === 3) {
         target = this.world(this.axonPoint(this.frontDistance()));
         span = 0.19 * scale.y;
+        if (!refit || !this.trackingPose) this.trackingPose = { yaw, pitch, span };
       }
     }
     const distance = span * frame.pixels / Math.min(frame.width, frame.height);
     this.manual = false;
-    c.flyTo({ target, distance: opening ? Math.min(c.distance, distance) : distance, yaw, pitch, duration: refit ? 0.32 : 0.72 });
+    if (stage === 3 && refit && !c.anim) return this.trackAxon();
+    const timed = !refit && stage >= 4 && this.lesson.playing;
+    const duration = refit ? .32 : timed ? 2.15 : stage >= 4 ? 1.15 : .72;
+    c.flyTo({ target, distance: opening ? Math.min(c.distance, distance) : distance, yaw, pitch, roll, duration, timeline: timed ? this.lesson : null });
   }
 
   frontDistance() {
     const L = this.lesson;
     const progress = L.t / LESSON[3].d;
-    return progress * (this.axon.at(-1)?.dist1 || this.active.proto.axonLength);
+    return THREE.MathUtils.smoothstep(progress, 0, 1) * this.axon.at(-1).dist1;
   }
 
   makeSpines(B) {
@@ -310,93 +317,60 @@ export class CellView {
     if (my.length) out.myelin = my[Math.min(1, my.length - 1)].pts[3]?.clone() || my[0].pts[0].clone();
     const nd = B.branches.filter((b) => b.part === PART.node);
     if (nd.length) out.node = nd[Math.min(1, nd.length - 1)].pts[0].clone();
-    if (B.boutons.length) {
-      const bt = B.boutons.reduce((a, b) => (b.dist > a.dist ? b : a));
-      out.terminal = bt.p.clone();
-      this.terminal = bt;
-    }
-    if (!this.terminal) {
-      const end = B.branches.filter(b => b.part === PART.axon).at(-1);
-      if (end) {
-        this.terminal = { p: end.pts.at(-1), r: end.radii.at(-1) };
-        out.terminal = this.terminal.p.clone();
-      }
-    }
+    out.terminal = this.axon.at(-1).pts.at(-1).clone();
     return out;
   }
 
   // ------------------------------------------------------------------ synapse
   buildSynapse() {
-    if (this.synapse || !this.terminal || !this.active) return;
-    const bt = this.terminal;
-    const g = new THREE.Group();
-    const R = Math.max(0.0035, bt.r * 1.7);
-    // bouton (translucent so the vesicles show)
-    const bMat = membraneMaterial(0xffb070, 0.08);
-    const bouton = new THREE.Mesh(new THREE.SphereGeometry(R, 40, 28), bMat);
-    bouton.renderOrder = 12;
-    g.add(bouton);
-    // vesicles
-    const r = rng(17);
-    const vg = new THREE.SphereGeometry(R * 0.075, 10, 8);
-    const vm = new THREE.MeshStandardMaterial({ color: 0xffe6c4, emissive: 0x7a4412, roughness: 0.35 });
-    const ves = new THREE.InstancedMesh(vg, vm, 70);
-    const M = new THREE.Matrix4();
-    const vesPos = [];
-    for (let i = 0; i < 70; i++) {
-      let p;
-      do { p = new THREE.Vector3(r() * 2 - 1, r() * 2 - 1, r() * 2 - 1).multiplyScalar(R * 0.78); } while (p.length() > R * 0.78);
-      if (i < 18) p.y = -R * (0.55 + r() * 0.2);
-      vesPos.push(p);
-      M.makeTranslation(p.x, p.y, p.z);
-      ves.setMatrixAt(i, M);
-    }
-    g.add(ves);
-    // postsynaptic dendritic spine head across the cleft
-    const cleft = R * 0.22;
-    const sMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(...TYPE_COLORS[0]).multiplyScalar(0.7), roughness: 0.45, emissive: 0x0a2a33 });
-    const head = new THREE.Mesh(new THREE.SphereGeometry(R * 0.85, 32, 20, 0, Math.PI * 2, Math.PI * 0.35, Math.PI * 0.65), sMat);
-    head.position.y = -R - cleft - R * 0.85 * Math.cos(Math.PI * 0.35);
-    head.scale.set(1.15, 0.7, 1.15);
-    g.add(head);
-    const neck = new THREE.Mesh(new THREE.CylinderGeometry(R * 0.22, R * 0.28, R * 1.6, 16), sMat);
-    neck.position.y = head.position.y - R * 0.9;
-    g.add(neck);
-    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(R * 0.55, R * 0.55, R * 8, 20), sMat);
-    shaft.rotation.z = Math.PI / 2;
-    shaft.position.y = neck.position.y - R * 1.2;
-    g.add(shaft);
-    // receptors (postsynaptic density)
-    const rec = new THREE.InstancedMesh(new THREE.CylinderGeometry(R * 0.03, R * 0.03, R * 0.12, 6), new THREE.MeshStandardMaterial({ color: 0x8be8ff, emissive: 0x1a5566 }), 40);
-    const topY = -R - cleft;
-    for (let i = 0; i < 40; i++) {
-      const a = r() * Math.PI * 2, d = Math.sqrt(r()) * R * 0.55;
-      M.makeTranslation(Math.cos(a) * d, topY - R * 0.04 - (d / R) * (d / R) * R * 0.18, Math.sin(a) * d);
-      rec.setMatrixAt(i, M);
-    }
-    g.add(rec);
-    // neurotransmitter particles
-    const ntCount = 160;
-    const nt = new THREE.InstancedMesh(new THREE.SphereGeometry(R * 0.022, 6, 4), new THREE.MeshBasicMaterial({ color: 0xffd27a }), ntCount);
-    nt.count = 0;
-    g.add(nt);
-    const ntData = Array.from({ length: ntCount }, () => ({ x: (r() - 0.5) * R * 1.0, z: (r() - 0.5) * R * 1.0, delay: r() * 1.2, speed: 0.6 + r() * 0.8, wob: r() * 6 }));
-    // place at the terminal; orient the cleft away from the axon direction
-    // preterminal axon entering the bouton from above
-    const axMat = new THREE.MeshStandardMaterial({ color: 0xffd9b0, roughness: 0.5, emissive: 0x3a1c08 });
-    const ax = new THREE.Mesh(new THREE.CylinderGeometry(R * 0.17, R * 0.3, R * 3, 16), axMat);
-    ax.position.y = R * 1.95;
-    g.add(ax);
-    // shown upright in world space at the terminal (the rest of the cell is hidden at this scale),
-    // so the cleft always reads top-to-bottom: axon, bouton, cleft, spine, dendrite
-    const holder = new THREE.Group();
-    this.active.part.group.updateMatrixWorld();
-    holder.position.copy(bt.p).applyMatrix4(this.active.matrix).applyMatrix4(this.active.part.group.matrixWorld);
-    holder.scale.setScalar(this.active.scale.x);
-    holder.add(g);
-    this.app.engine.scene.add(holder);
-    this.synapse = { group: holder, ves, vesPos, nt, ntData, R, cleft, topY, t: 0 };
-    holder.updateMatrixWorld(true);
+    const { part, matrix, scale } = this.active;
+    const branch = this.axon.at(-1);
+    const end = this.anchors.terminal.clone().applyMatrix4(matrix);
+    const up = branch.pts.at(-2).clone().applyMatrix4(matrix).sub(end);
+    const radius = Math.min(.0046 * scale.x, up.length() * .52);
+    up.normalize();
+    const facing = this.app.engine.controls.direction.applyQuaternion(part.group.quaternion.clone().invert());
+    const right = new THREE.Vector3().crossVectors(up, facing);
+    if (right.lengthSq() < .0001) right.crossVectors(up, Math.abs(up.x) < .8 ? new THREE.Vector3(1,0,0) : new THREE.Vector3(0,0,1));
+    right.normalize();
+    const forward = new THREE.Vector3().crossVectors(right, up);
+    const stalk = 1.7 * branch.radii.at(-1) * scale.x / radius;
+    const synapse = this.synapse = new Synapse(radius, stalk);
+    synapse.group.position.copy(end);
+    synapse.group.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, up, forward));
+    part.group.add(synapse.group);
+    synapse.group.updateWorldMatrix(true, true);
+  }
+
+  // Rotate the camera gradually so that the terminal is viewed side-on, with
+  // the receiving cell below it, regardless of how the neuron grew.
+  synapseAngles() {
+    const matrix = this.synapse.group.matrixWorld;
+    const forward = new THREE.Vector3().setFromMatrixColumn(matrix, 2).normalize();
+    const up = new THREE.Vector3().setFromMatrixColumn(matrix, 1).normalize();
+    const yaw = Math.atan2(forward.x, forward.z);
+    const pitch = Math.asin(THREE.MathUtils.clamp(forward.y, -.9999, .9999));
+    const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+    const roll = Math.atan2(-up.dot(right), up.dot(forward.cross(right)));
+    return { yaw, pitch, roll };
+  }
+
+  trackAxon() {
+    const { controls: c, frame } = this.app.engine;
+    const target = this.world(this.axonPoint(this.frontDistance()));
+    (c.anim ? c.anim.to.target : c.target).copy(target);
+    c.anchor.copy(target);
+    if (c.anim) return;
+
+    const k = THREE.MathUtils.smoothstep(this.lesson.t / LESSON[3].d, .64, 1);
+    const from = this.trackingPose, to = this.synapseAngles();
+    const dy = to.yaw - from.yaw;
+    c.yaw = from.yaw + k * Math.atan2(Math.sin(dy), Math.cos(dy));
+    c.pitch = THREE.MathUtils.lerp(from.pitch, to.pitch, k);
+    c.roll = k * to.roll;
+    const span = THREE.MathUtils.lerp(Math.log(from.span), Math.log(this.synapse.radius * 9), k);
+    c.anchorDist = c.distance = Math.exp(span) * frame.pixels / Math.min(frame.width, frame.height);
+    c.apply();
   }
 
   // ------------------------------------------------------------------ lesson (player interface)
@@ -406,9 +380,10 @@ export class CellView {
   }
   stop() {
     this.lesson = null;
+    this.matOpaque.transparent = false;
     this.uniforms.uStep.value = -1;
     if (this.synapse) this.synapse.group.visible = false;
-    this.active.holder.visible = true;
+    this.uniforms.uTerminal.value.w = 0;
     this.emit('lesson');
     this.frameSubject();
   }
@@ -419,11 +394,12 @@ export class CellView {
   restart() { if (!this.lesson) return; this.lesson.stage = 0; this.lesson.t = 0; this.lesson.playing = true; this.enterStage(); }
 
   enterStage() {
-    const st = LESSON[this.lesson.stage];
     this.uniforms.uStep.value = this.lesson.stage;
-    if (st.synapse) this.buildSynapse();
-    this.active.holder.visible = !st.synapse || !this.synapse;
-    if (this.synapse) this.synapse.group.visible = !!st.synapse;
+    const connected = this.lesson.stage >= 3;
+    this.matOpaque.transparent = connected;
+    if (connected && !this.synapse) this.buildSynapse();
+    if (this.synapse) this.synapse.group.visible = connected;
+    this.uniforms.uTerminal.value.w = 0;
     // Render the caption and controls before measuring the available space.
     this.emit('lesson');
     this.frameSubject();
@@ -442,12 +418,15 @@ export class CellView {
     this.synapse?.group.traverse(dispose);
     for (const geo of geometries) geo.dispose();
     for (const mat of materials) mat.dispose();
+    this.app.engine.controls.roll = 0;
     this.active.part.group.remove(this.group);
     this.group.clear();
     this.group.visible = false;
     if (this.synapse) { this.synapse.group.removeFromParent(); this.synapse = null; }
     this.active = null;
     this.lesson = null;
+    this.uniforms.uTerminal.value.w = 0;
+    this.matOpaque.transparent = false;
     this.uniforms.uStep.value = -1;
     this.app.neurons.hidden = null;
     this.app.neurons.focusFade.value = 1;
@@ -470,42 +449,17 @@ export class CellView {
       }
       this.uniforms.uStepT.value = Math.min(1, L.t / st.d);
       this.uniforms.uFront.value = L.stage === 3 ? this.frontDistance() : L.t * 0.4;
-      if (L.stage === 3 && !this.manual) {
-        const c = this.app.engine.controls;
-        const point = this.world(this.axonPoint(this.uniforms.uFront.value));
-        (c.anim ? c.anim.to.target : c.target).copy(point);
-        c.anchor.copy(point);
-      }
+      if (L.stage === 3 && !this.manual) this.trackAxon();
       // membrane potential readout (illustrative)
       const prev = L.stage > 0 ? L.def.stages[L.stage - 1].v : -70;
       let v = prev + (st.v - prev) * Math.min(1, L.t / (st.d * 0.6));
       if (L.stage === 2) v = L.t < 1.2 ? -55 + (L.t / 1.2) * 85 : 30 - Math.min(1, (L.t - 1.2) / 1.5) * 100 + Math.max(0, (L.t - 2.7)) * 6;
       L.voltage = Math.max(-80, Math.min(35, v));
-      // synapse animation
-      const S = this.synapse;
-      if (S) {
-        S.t = L.stage === 5 ? LESSON[4].d + L.t : L.t;
-        const release = L.stage >= 4 ? Math.max(0, S.t - 1.1) : 0;
-        const M = new THREE.Matrix4();
-        let n = 0;
-        for (const d of S.ntData) {
-          const tt = release - d.delay;
-          if (tt <= 0) continue;
-          const y = -S.R * 0.95 - Math.min(1, tt * d.speed * 0.9) * (S.cleft + S.R * 0.02);
-          const wob = Math.sin(tt * 9 + d.wob) * S.R * 0.03;
-          M.makeTranslation(d.x + wob, y, d.z - wob);
-          S.nt.setMatrixAt(n++, M);
-        }
-        S.nt.count = n;
-        S.nt.instanceMatrix.needsUpdate = true;
-        // docked vesicles fuse and shrink
-        for (let i = 0; i < 18; i++) {
-          const k = Math.max(0, 1 - Math.max(0, release - i * 0.05) * 1.5);
-          const p = S.vesPos[i];
-          M.makeScale(k, k, k).setPosition(p.x, p.y - (1 - k) * S.R * 0.15, p.z);
-          S.ves.setMatrixAt(i, M);
-        }
-        S.ves.instanceMatrix.needsUpdate = true;
+      if (this.synapse?.group.visible) {
+        const w = this.world(this.anchors.terminal);
+        this.uniforms.uTerminal.value.set(w.x, w.y, w.z, this.synapse.radius * 1.45);
+        const t = L.stage === 3 ? 0 : L.stage === 4 ? L.t : LESSON[4].d + L.t;
+        if (t !== this.synapse.clock.value) this.synapse.update(t);
       }
       for (let i = 0; i < 10; i++) this.uniforms.uHighlight.value[i] = 0;
     }
@@ -522,7 +476,7 @@ export class CellView {
     const M = this.active.matrix.clone().premultiply(this.active.part.group.matrixWorld);
     const focus = this.lesson ? LESSON[this.lesson.stage].focus : null;
     for (const [key, p] of Object.entries(this.anchors)) {
-      if (this.synapse && this.lesson && this.lesson.stage >= 4 && key !== 'terminal') continue;
+      if (this.lesson?.stage >= 4) continue;
       if (this.lesson?.stage === 3 && key === 'node' && this.axon.some(b => b.part === PART.node)) {
         const d = this.frontDistance();
         const node = this.axon.filter(b => b.part === PART.node).reduce((a, b) => Math.abs(a.dist0 - d) < Math.abs(b.dist0 - d) ? a : b);
@@ -531,10 +485,11 @@ export class CellView {
     }
     if (this.synapse && this.lesson && this.lesson.stage >= 4) {
       const g = this.synapse.group;
-      const a = new THREE.Vector3(this.synapse.R * 0.9, -this.synapse.R - this.synapse.cleft * 0.5, 0);
-      items.push({ key: 'synapse', w: a.applyMatrix4(g.matrixWorld) });
-      items.push({ key: 'vesicle', w: new THREE.Vector3(-this.synapse.R * 0.3, this.synapse.R * 0.2, 0).applyMatrix4(g.matrixWorld), text: 'Kesecikler (nörotransmiter)' });
-      items.push({ key: 'receptor', w: new THREE.Vector3(-this.synapse.R * 0.5, this.synapse.topY - this.synapse.R * 0.15, 0).applyMatrix4(g.matrixWorld), text: 'Reseptörler (karşı hücre)' });
+      const label = (key, x, y, text) => items.push({ key, text, left: x < 0, w: new THREE.Vector3(x,y,0).applyMatrix4(g.matrixWorld) });
+      if (this.lesson.stage === 4) label('terminal', .64, .51);
+      label('vesicle', -.51, -.24, 'Sinaptik kesecikler');
+      label('synapse', .82, -1.04);
+      label('receptor', -.64, -1.26, 'Reseptörler');
     }
     // greedy placement: the focused part first, then try a few offsets around each anchor
     const placed = [];
@@ -545,12 +500,14 @@ export class CellView {
       if (v.z < -1 || v.z > 1 || Math.abs(v.x) > 1 || Math.abs(v.y) > 1) continue;
       const name = it.text || CELL_PARTS[it.key]?.name || it.key;
       const on = focus === it.key || (focus === 'dendrite' && it.key === 'apical');
-      cands.push({ x: (v.x * 0.5 + 0.5) * vw, y: (-v.y * 0.5 + 0.5) * vh, name, on, w: name.length * 7.2 + 18 });
+      cands.push({ left: it.left, x: (v.x * 0.5 + 0.5) * vw, y: (-v.y * 0.5 + 0.5) * vh, name, on, w: name.length * 7.2 + 18 });
     }
     cands.sort((a, b) => b.on - a.on);
     let html = '';
     for (const c of cands) {
-      for (const [ox, oy, rot] of OFF) {
+      // Place callouts outside the cleft so the entire path stays visible.
+      const offsets = c.left === undefined ? OFF : c.left ? [OFF[3], OFF[2], OFF[5]] : [OFF[0], OFF[1], OFF[4]];
+      for (const [ox, oy, rot] of offsets) {
         const bx = ox < 0 ? c.x - c.w - 14 : c.x + ox, by = c.y + oy;
         const box = [bx - 3, by - 3, bx + c.w + 3, by + 25];
         if (box[0] < frame.left || box[1] < frame.top || box[2] > frame.right || box[3] > frame.bottom) continue;

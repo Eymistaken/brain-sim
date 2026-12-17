@@ -270,7 +270,7 @@ function somaGeometry(soma, detail) {
   return g;
 }
 
-export function buildNeuronGeometry(B, { radial = 6, somaDetail = 2, nucleus = false, minRadius = 0, radiusScale = 1, radiusMin = 0 } = {}) {
+export function buildNeuronGeometry(B, { radial = 6, somaDetail = 2, nucleus = false, minRadius = 0, radiusScale = 1, radiusMin = 0, terminalBranch = null } = {}) {
   const pos = [], nrm = [], dist = [], part = [], idx = [];
   const push = (p, n, d, pt) => { pos.push(p.x, p.y, p.z); nrm.push(n.x, n.y, n.z); dist.push(d); part.push(pt); return pos.length / 3 - 1; };
   // soma
@@ -288,7 +288,8 @@ export function buildNeuronGeometry(B, { radial = 6, somaDetail = 2, nucleus = f
     const ni = ng.index ? ng.index.array : [...Array(np.count).keys()];
     for (let i = 0; i < ni.length; i++) idx.push(b2 + ni[i]);
   }
-  // tubes
+  // Keep the final branch identifiable when fading neighboring tissue in the lesson.
+  let branchStart = 0, branchEnd = 0;
   const T = V(), N = V(), Bn = V(), prevT = V(), tmp = V();
   for (const br of B.branches) {
     const pts = br.pts;
@@ -321,6 +322,7 @@ export function buildNeuronGeometry(B, { radial = 6, somaDetail = 2, nucleus = f
         push(V(pts[i].x + nn.x * rad, pts[i].y + nn.y * rad, pts[i].z + nn.z * rad), nn, d, br.part);
       }
     }
+    if (br === terminalBranch) { branchStart = start; branchEnd = pos.length / 3; }
     for (let i = 0; i < n - 1; i++) for (let s = 0; s < segs; s++) {
       const a = start + i * segs + s, b = start + i * segs + ((s + 1) % segs);
       idx.push(a, b, a + segs, b, b + segs, a + segs);
@@ -340,6 +342,11 @@ export function buildNeuronGeometry(B, { radial = 6, somaDetail = 2, nucleus = f
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
   geo.setAttribute('aDist', new THREE.Float32BufferAttribute(dist, 1));
   geo.setAttribute('aPart', new THREE.Float32BufferAttribute(part, 1));
+  if (terminalBranch) {
+    const mask = new Uint8Array(part.length);
+    mask.fill(1, branchStart, branchEnd);
+    geo.setAttribute('aTerminalBranch', new THREE.BufferAttribute(mask, 1));
+  }
   geo.setIndex(idx);
   geo.computeBoundingBox();
   geo.computeBoundingSphere();
