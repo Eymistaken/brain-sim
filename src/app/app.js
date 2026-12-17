@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { fitRegion } from '../core/framing.js';
 import { Engine } from '../core/engine.js';
 import { Brain } from '../brain/brain.js';
 import { loadManifest, loadLod, loadVessels } from '../brain/loader.js';
@@ -12,10 +13,6 @@ import { Labels } from './labels.js';
 import { CellView } from './cell.js';
 
 const smooth = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
-const INNER_KINDS = new Set(['deep', 'ventricle', 'whitematter']);
-const INSIDE_BRAINSTEM = new Set(['nigra', 'rednucleus', 'pag', 'aqueduct']);
-const NEAR_CEREBELLUM = new Set(['fourthventricle', 'dentate', 'pons', 'medulla', 'midbrain', 'superiorcolliculus', 'inferiorcolliculus', 'nigra', 'rednucleus', 'pag', 'aqueduct', 'spinalcord']);
-
 export const VIEWS = {
   front: { yaw: 0, pitch: 0.05 }, back: { yaw: Math.PI, pitch: 0.05 },
   left: { yaw: Math.PI / 2, pitch: 0.05 }, right: { yaw: -Math.PI / 2, pitch: 0.05 },
@@ -247,45 +244,34 @@ export class App extends EventTarget {
       const kids = n.children || [];
       if (!kids.some((k) => NODES[k]?.sided)) side = null;
     }
-    if (node === 'akmadde') { this.settings.peel = true; this.applyToggles(); this.emit('settings'); }
     const regions = this.regionsFor(node, side);
-    this.selection = { node, side, regions };
+    const cortex = [...regions].some(r => this.regionMesh[r]?.startsWith('cortex.'));
+    this.selection = { node, side, regions, framed: fly, cortex };
     if (this.cell.active) this.cell.close();
     this.emit('select', this.selection);
     if (fly) this.focus(node, side);
   }
 
-  focus(node, side) {
-    const box = this.nodeBounds(node, side);
-    if (box.isEmpty()) return;
+  focus(node, side, refit = false) {
     const c = this.engine.controls;
-    const center = box.getCenter(new THREE.Vector3());
-    const size = box.getSize(new THREE.Vector3()).length() * 0.5;
-    const fov = THREE.MathUtils.degToRad(this.engine.camera.fov);
-    const aspect = Math.min(this.engine.camera.aspect, 1.6);
-    let dist = (size / Math.sin(fov / 2)) * (aspect < 1 ? 1.5 / aspect : 1.05) + 6;
-    dist = Math.max(dist, 28);
-    // deep structures are shown inside the glass brain: keep enough distance to read the context
-    const regsAll = [...this.regionsFor(node, side)];
-    const deep = regsAll.length && regsAll.every((r) => INNER_KINDS.has(this.brain.meshes.get(this.regionMesh[r])?.kind) || INSIDE_BRAINSTEM.has(nodeForRegion(this.brain.regions[r - 1].id)));
-    if (deep) dist = Math.max(dist, 210);
-    // view from the side the structure faces, blended with the current direction
-    let dir = c.direction;
-    const regs = [...this.regionsFor(node, side)];
-    const outer = regs.filter((r) => this.brain.regions[r - 1].id.startsWith('ctx.') || ['cerebellum', 'brainstem'].includes(this.partOfRegion(r)));
-    if (outer.length && outer.length === regs.length) {
-      const nrm = new THREE.Vector3();
-      for (const r of outer) { const reg = this.brain.regions[r - 1]; if (reg.normal) nrm.addScaledVector(new THREE.Vector3(...reg.normal), reg.vertexCount || 1); }
-      if (nrm.lengthSq() > 0) dir = nrm.normalize().multiplyScalar(0.75).add(dir.multiplyScalar(0.25)).normalize();
+    const regions = this.regionsFor(node === 'akmadde' ? 'korteks' : node, side);
+    const ids = new Set();
+    const normal = new THREE.Vector3();
+    for (const r of regions) {
+      ids.add(this.regionMesh[r]);
+      const reg = this.brain.regions[r - 1];
+      const part = this.brain.parts.get(this.partOfRegion(r));
+      if (reg.normal && part) normal.addScaledVector(new THREE.Vector3(...reg.normal).applyQuaternion(part.group.quaternion), reg.vertexCount || 1);
     }
+    let dir = c.direction;
+    const outer = [...ids].every(id => ['cortex', 'cerebellum', 'brainstem'].includes(this.brain.meshes.get(id)?.kind));
+    if (outer && normal.lengthSq() > 0 && (side || regions.size === 1)) dir = normal.normalize();
+    else if (side) dir.set(side === 'L' ? 1 : -1, 0.18, 0.3).normalize();
+    else if (!outer) dir.set(0.35, 0.35, 1).normalize();
     const yaw = Math.atan2(dir.x, dir.z);
-    const pitch = Math.asin(Math.max(-0.99, Math.min(0.99, dir.y)));
-    // keep the structure clear of the information panel on wide screens
-    const panelShift = this.engine.viewport.w > 900 ? 0.16 : 0;
-    const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
-    const target = center.clone().addScaledVector(right, panelShift * dist * Math.tan(fov / 2) * this.engine.camera.aspect * 2);
-    if (this.engine.viewport.w <= 900) target.y -= dist * Math.tan(fov / 2) * 0.28;
-    c.flyTo({ target, distance: dist, yaw, pitch });
+    const pitch = Math.asin(THREE.MathUtils.clamp(dir.y, -0.99, 0.99));
+    const pose = fitRegion(this.engine.frame, [...ids].map(id => this.brain.meshes.get(id)), regions, yaw, pitch, node === 'akmadde');
+    if (pose) c.flyTo({ ...pose, duration: refit ? 0.35 : 1.05 });
   }
 
   goUp() {
@@ -316,7 +302,15 @@ export class App extends EventTarget {
     this.emit('settings');
   }
 
+  get peeled() {
+    return this.selection?.node === 'akmadde' || (this.settings.peel && !this.selection?.cortex && !this.cell.active);
+  }
+
   toggle(key, value) {
+    if (key === 'peel') {
+      value ??= !this.peeled;
+      if (this.selection?.node === 'akmadde' || this.selection?.cortex) this.select(null);
+    }
     this.settings[key] = value ?? !this.settings[key];
     this.save();
     this.applyToggles();
@@ -348,7 +342,7 @@ export class App extends EventTarget {
   }
 
   pickForZoom(x, y) {
-    if (this.engine.controls.distance < 2.5) return null;
+    if (this.cell.active || this.engine.controls.distance < 3) return null;
     const h = this.pick(x, y, { includeGhost: false });
     if (!h) return null;
     return h;
@@ -357,6 +351,10 @@ export class App extends EventTarget {
   // ------------------------------------------------------------------ input
   bindInput() {
     const c = this.engine.controls;
+    c.addEventListener('manual', () => {
+      if (this.selection) this.selection.framed = false;
+      this.cell.manual = true;
+    });
     c.addEventListener('tap', (e) => this.onTap(e.detail));
     c.addEventListener('doubletap', (e) => this.onDoubleTap(e.detail));
     c.addEventListener('hover', (e) => this.onHover(e.detail));
@@ -369,9 +367,12 @@ export class App extends EventTarget {
   }
 
   onTap({ ndc, button }) {
-    if (button === 2) return;
-    if (this.engine.controls.distance < 3 && this.cell.tryPick(ndc)) return;
-    const hit = this.pick(ndc[0], ndc[1]);
+    if (button !== 0) return;
+    if (this.engine.controls.distance < 3 || this.cell.active) {
+      if (!this.cell.lesson && this.engine.controls.distance < 3) this.cell.tryPick(ndc);
+      return;
+    }
+    const hit = this.pick(...ndc) || (this.selection && this.isolate === 'context' && this.pick(...ndc, { includeGhost: true }));
     if (!hit) { if (this.selection) this.select(null); return; }
     const reg = this.brain.regions[hit.region - 1];
     const node = nodeForRegion(reg.id);
@@ -381,10 +382,14 @@ export class App extends EventTarget {
       const n = NODES[this.selection.node];
       if (this.selection.node === node && n?.parents?.length) { this.goUp(); return; }
     }
-    this.select(node, side, { fly: this.engine.controls.distance > 60 || !this.selection });
+    this.select(node, side);
   }
 
   onDoubleTap({ ndc }) {
+    if (this.cell.active || this.engine.controls.distance < 3) {
+      this.engine.controls.zoomAt(...ndc, -0.7);
+      return;
+    }
     const hit = this.pick(ndc[0], ndc[1]);
     const c = this.engine.controls;
     if (hit) {
@@ -400,6 +405,7 @@ export class App extends EventTarget {
   }
 
   tryGrab({ ndc, x, y }) {
+    if (this.cell.active || this.engine.controls.distance < 3) return false;
     const hit = this.pick(ndc[0], ndc[1]);
     if (!hit) return false;
     const part = this.brain.parts.get(hit.part);
@@ -499,7 +505,7 @@ export class App extends EventTarget {
     shared.uHover.value = this.hoverRegion;
 
     // tissue lens: gray matter opens up around the focus point as you approach the cortex
-    const lens = this.settings.xray || this.signals.process ? 0 : smooth(15, 3.2, D);
+    const lens = (this.settings.xray || this.signals.process) && !this.cell.active ? 0 : smooth(15, 3.2, D);
     shared.uLensStrength.value = lens;
     shared.uLensCenter.value.copy(c.target);
     shared.uLensRadius.value = D * 0.95 + 0.25;
@@ -531,24 +537,19 @@ export class App extends EventTarget {
     const meshGhost = new Map();
     for (const id of b.meshes.keys()) meshGhost.set(id, 0);
     const proc = this.signals.process;
-    if (S) {
+    if (S?.regions.size) {
       for (const r of S.regions) sel[r] = 1;
       const nb = new Set();
       for (const r of S.regions) for (const id of b.regions[r - 1].neighbors || []) { const o = b.regionById.get(id); if (o && !S.regions.has(o.index)) nb.add(o.index); }
       if (this.isolate === 'neighbors') { vis.fill(0); for (const r of S.regions) vis[r] = 1; for (const r of nb) { vis[r] = 1; rel[r] = 0.6; } }
       else if (this.isolate === 'alone') { vis.fill(0); for (const r of S.regions) vis[r] = 1; }
-      // inner structure selected in context mode: see through what covers it
-      if (this.isolate === 'context') {
-        const kinds = new Set([...S.regions].map((r) => b.meshes.get(this.regionMesh[r])?.kind));
-        const nodes = new Set([...S.regions].map((r) => nodeForRegion(b.regions[r - 1].id)));
-        const inner = [...kinds].every((k) => INNER_KINDS.has(k)) || [...nodes].every((nd) => INSIDE_BRAINSTEM.has(nd));
-        if (inner || [...nodes].some((nd) => INSIDE_BRAINSTEM.has(nd))) {
-          meshGhost.set('cortex.L', 1); meshGhost.set('cortex.R', 1);
-          if ([...nodes].some((nd) => NEAR_CEREBELLUM.has(nd))) meshGhost.set('cerebellum', 0.85);
-          if ([...nodes].some((nd) => INSIDE_BRAINSTEM.has(nd))) meshGhost.set('brainstem', 0.85);
-          if (nodes.has('thalamus') || nodes.has('lgn') || nodes.has('mgn') || nodes.has('hypothalamus') || nodes.has('thirdventricle')) { meshGhost.set('latventricle.L', 0.85); meshGhost.set('latventricle.R', 0.85); }
-          for (const [id, entry] of b.meshes) if (entry.kind !== 'cortex' && !kinds.has(entry.kind) && entry.kind !== 'cerebellum' && entry.kind !== 'brainstem' && ![...S.regions].some((r) => this.regionMesh[r] === id)) meshGhost.set(id, Math.max(meshGhost.get(id), 0.8));
-        }
+    }
+    b.filtered = !!S && this.isolate !== 'context';
+    const reveal = !!S?.regions.size && this.isolate === 'context' && !proc;
+    shared.uContext.value = reveal ? 1 : 0;
+    if (reveal) {
+      for (const id of b.meshes.keys()) {
+        if (!this.meshRegions(id).some(r => sel[r])) meshGhost.set(id, 1);
       }
     }
     if (proc || this.settings.xray) {
@@ -560,39 +561,45 @@ export class App extends EventTarget {
     const act = this.signals.act;
     b.writeState(sel, rel, act, vis);
     // per-mesh visibility, ghosting and transparency
-    const peel = this.settings.peel;
+    const peel = this.peeled;
     for (const [id, entry] of b.meshes) {
       let anyVis = false;
       for (const r of this.meshRegions(id)) if (vis[r] > 0) { anyVis = true; break; }
-      let target = meshGhost.get(id) || 0;
+      const selected = reveal && this.meshRegions(id).some(r => sel[r]);
+      const split = selected && this.meshRegions(id).some(r => !sel[r]);
+      const target = selected ? 0 : meshGhost.get(id);
       const cur = this.ghost.get(id) ?? 0;
-      const g = cur + (target - cur) * (1 - Math.exp(-dt * 6));
+      const g = selected ? 0 : cur + (target - cur) * (1 - Math.exp(-dt * 6));
       this.ghost.set(id, g);
       const m = entry.material;
       m.uniforms.uGhost.value = g < 0.01 ? 0 : g;
       const isOuterTissue = entry.kind === 'cortex' || entry.kind === 'cerebellum';
-      const transparent = g > 0.01 || entry.kind === 'ventricle' || (isOuterTissue && lens > 0.002);
+      const translucent = entry.kind === 'ventricle' && !selected;
+      const transparent = g > 0.01 || translucent || (isOuterTissue && lens > 0.002);
       if (m.transparent !== transparent) { m.transparent = transparent; m.needsUpdate = true; }
-      m.depthWrite = entry.kind !== 'ventricle' && g < 0.5;
+      m.depthWrite = !translucent && g < 0.5;
       m.side = (isOuterTissue && lens > 0.002) || this.isolate !== 'context' ? THREE.DoubleSide : THREE.FrontSide;
       entry.mesh.visible = anyVis && !(peel && entry.kind === 'cortex');
       entry.mesh.renderOrder = g > 0.5 ? 5 : entry.kind === 'ventricle' ? 3 : 0;
+      b.splitContext(entry, !!split, 1);
       if (entry.white) {
         const showWhite = (peel || (lens > 0.002 && this.settings.quality !== 'low')) && anyVis && entry.mesh.parent.visible !== false;
         entry.white.visible = showWhite;
         entry.white.material.uniforms.uGhost.value = peel ? m.uniforms.uGhost.value : 0;
+        entry.white.material.transparent = peel && g > 0.01;
+        entry.white.material.depthWrite = !peel || g < 0.5;
         entry.white.material.side = THREE.DoubleSide;
       }
     }
     if (b.vessels) for (const [h, v] of Object.entries(b.vessels)) {
-      const g = this.ghost.get(`cortex.${h}`) || 0;
+      const g = b.meshes.get(`cortex.${h}`).context?.visible ? 1 : this.ghost.get(`cortex.${h}`) || 0;
       v.visible = this.settings.vessels && !peel && g < 0.9 && b.meshes.get(`cortex.${h}`).mesh.visible;
       v.material.uniforms.uOpacity.value = (1 - g) * (1 - this.colorAmount * 0.85) * (1 - lens);
       if (lens > 0.97) v.visible = false;
       v.material.transparent = g > 0.01 || this.colorAmount > 0.01 || lens > 0.002;
       v.material.depthWrite = g < 0.5;
     }
-    this.neurons.globalAlpha = proc ? 0.35 : 1;
+    this.neurons.globalAlpha = this.cell.active ? 0.1 : proc ? 0.35 : 1;
   }
 
   meshRegions(id) {
@@ -607,7 +614,9 @@ export class App extends EventTarget {
     const v = VIEWS[name];
     if (!v) return;
     const c = this.engine.controls;
-    c.flyTo({ yaw: v.yaw, pitch: v.pitch, distance: this.selection ? Math.max(c.distance, 120) : this.homeDistance(), target: this.selection ? undefined : HOME.target });
+    if (this.selection) this.selection.framed = false;
+    this.cell.manual = true;
+    c.flyTo({ yaw: v.yaw, pitch: v.pitch, distance: this.selection || this.cell.active ? c.distance : this.homeDistance(), target: this.selection || this.cell.active ? undefined : HOME.target });
   }
 
   zoomTo(distance) {
@@ -616,7 +625,7 @@ export class App extends EventTarget {
     if (distance >= 200) target = this.selection ? c.anchor.clone() : HOME.target.clone();
     if (distance < 30 && c.distance >= 30) {
       // dive into the cortex at the center of the screen
-      const hit = this.pick(0, 0);
+      const hit = this.pick(...this.engine.frame.ndc);
       if (hit) target = hit.point.clone().addScaledVector(hit.normal, hit.kind === 'cortex' ? -1.1 : -0.4);
     }
     c.flyTo({ target, distance });

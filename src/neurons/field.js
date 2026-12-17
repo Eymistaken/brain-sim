@@ -844,6 +844,7 @@ export class NeuronField {
       let n = 0;
       const max = A.iPos.count;
       const g = P.part.group;
+      camLocal.copy(cam.position).applyMatrix4(new THREE.Matrix4().copy(g.matrixWorld).invert());
       for (const { ch } of list) {
         if (total + ch.count > q.budget || n + ch.count > max) break;
         A.iPos.array.set(ch.pos.subarray(0, ch.count * 3), n * 3);

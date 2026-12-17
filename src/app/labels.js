@@ -69,7 +69,7 @@ export class Labels {
           if (cr.length) add('c:' + c + (S.side || ''), c, S.side, cr[0].id, 40);
         }
       }
-      if (!n?.children || app.isolate === 'neighbors') {
+      if (app.isolate !== 'alone' && (!n?.children || app.isolate === 'neighbors')) {
         const seen = new Set();
         for (const r of S.regions) for (const id of regions[r - 1].neighbors || []) {
           const reg = app.brain.regionById.get(id);
@@ -103,7 +103,7 @@ export class Labels {
 
   update() {
     const app = this.app;
-    const on = app.settings.labels && !app.cell.active;
+    const on = this.enabled && app.settings.labels && !app.cell.active;
     this.root.style.display = on ? '' : 'none';
     if (!on) return;
     const cam = app.engine.camera;
@@ -145,6 +145,7 @@ export class Labels {
     this.rr = (this.rr + budget) % Math.max(1, list.length);
     // de-clutter by priority
     list.sort((a, b) => b.priority - a.priority);
+    const frame = app.engine.frame;
     const placed = [];
     const used = new Set();
     const maxLabels = vw < 700 ? 9 : 22;
@@ -158,7 +159,7 @@ export class Labels {
       let ok = null;
       for (const [ox, oy] of opts) {
         const r = { x: c.x + ox, y: c.y + oy, w, h };
-        if (r.x < 4 || r.y < 56 || r.x + w > vw - 4 || r.y + h > vh - 8) continue;
+        if (r.x < frame.left + 4 || r.y < Math.max(56, frame.top) || r.x + w > frame.right - 4 || r.y + h > frame.bottom - 8) continue;
         if (placed.some((q) => r.x < q.x + q.w + 6 && r.x + r.w + 6 > q.x && r.y < q.y + q.h + 4 && r.y + r.h + 4 > q.y)) continue;
         ok = { ...r, ox, oy };
         break;

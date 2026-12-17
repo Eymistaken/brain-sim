@@ -15,7 +15,7 @@ export class Controls extends EventTarget {
     this.pitch = 0.18;
     this.distance = 330;
     this.minDistance = 0.0025;
-    this.maxDistance = 900;
+    this.maxDistance = 2400;
     this.vel = { yaw: 0, pitch: 0, panX: 0, panY: 0, zoom: 0 };
     this.zoomAnchor = null; // world point kept under the cursor during wheel zoom
     this.anim = null;
@@ -53,7 +53,14 @@ export class Controls extends EventTarget {
       dy = Math.atan2(Math.sin(dy), Math.cos(dy));
       this.yaw = a.from.yaw + dy * k;
       this.pitch = a.from.pitch + (a.to.pitch - a.from.pitch) * k;
-      if (a.t >= 1) { this.anim = null; this.dispatchEvent(new Event('arrive')); }
+      if (a.t >= 1) {
+        this.anim = null;
+        if (a.onArrive) {
+          this.apply();
+          a.onArrive();
+        }
+        this.dispatchEvent(new Event('arrive'));
+      }
     } else if (!this.gesture) {
       const damp = Math.exp(-dt * 6.5);
       this.yaw += this.vel.yaw * dt;
@@ -108,11 +115,12 @@ export class Controls extends EventTarget {
 
   // ------------------------------------------------------------------ actions
   cancelMotion() {
+    this.dispatchEvent(new Event('manual'));
     if (this.anim) { this.anim = null; this.dispatchEvent(new Event('interrupt')); }
     this.vel.yaw = this.vel.pitch = this.vel.panX = this.vel.panY = 0;
   }
 
-  flyTo({ target, distance, yaw, pitch, duration }) {
+  flyTo({ target, distance, yaw, pitch, duration, onArrive }) {
     if (target) { this.anchor.copy(target); this.anchorDist = clamp(distance ?? this.distance, this.minDistance, this.maxDistance); } // an explicit framing becomes the new resting point
     const from = { target: this.target.clone(), distance: this.distance, yaw: this.yaw, pitch: this.pitch };
     const to = {
@@ -122,8 +130,8 @@ export class Controls extends EventTarget {
       pitch: clamp(pitch ?? this.pitch, -1.5605, 1.5605),
     };
     const span = Math.abs(Math.log(to.distance / from.distance)) + from.target.distanceTo(to.target) / Math.max(Math.min(from.distance, to.distance), 1) * 0.3;
-    this.vel.zoom = 0;
-    this.anim = { from, to, t: 0, duration: duration ?? clamp(0.9 + span * 0.18, 0.9, 2.6) };
+    this.vel.yaw = this.vel.pitch = this.vel.panX = this.vel.panY = this.vel.zoom = 0;
+    this.anim = { from, to, onArrive, t: 0, duration: duration ?? clamp(0.9 + span * 0.18, 0.9, 2.6) };
   }
 
   rotateBy(dx, dy) {
@@ -154,12 +162,17 @@ export class Controls extends EventTarget {
 
   zoomAt(ndcX, ndcY, amount) {
     this.cancelMotion();
-    let anchor = null;
     if (amount > 0) { this.zoomAnchor = null; this.vel.zoom += amount; return; }
+    this.zoomAnchor = this.anchorAt(ndcX, ndcY);
+    this.vel.zoom += amount;
+  }
+
+  anchorAt(ndcX, ndcY) {
+    let anchor = null;
     const hit = this.pick ? this.pick(ndcX, ndcY) : null;
     if (hit) {
       anchor = hit.point.clone();
-      if (this.interiorDepth && amount < 0) {
+      if (this.interiorDepth) {
         // aim slightly beneath the pia so deep zoom ends inside gray matter
         const depth = this.interiorDepth(hit, this.distance);
         if (depth > 0 && hit.normal) anchor.addScaledVector(hit.normal, -depth);
@@ -172,8 +185,7 @@ export class Controls extends EventTarget {
       const p = new THREE.Vector3();
       if (ray.ray.intersectPlane(plane, p)) anchor = p;
     }
-    this.zoomAnchor = anchor;
-    this.vel.zoom += amount;
+    return anchor;
   }
 
   // ------------------------------------------------------------------ input
@@ -195,6 +207,7 @@ export class Controls extends EventTarget {
 
   onDown(e) {
     if (!this.enabled) return;
+    this.vel.zoom = 0;
     this.dom.setPointerCapture?.(e.pointerId);
     this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now(), button: e.button, type: e.pointerType });
     this.cancelMotion();
@@ -203,8 +216,8 @@ export class Controls extends EventTarget {
       this.gesture = { kind: 'pending', pan, id: e.pointerId, moved: false, start: performance.now() };
       clearTimeout(this.longTimer);
       this.longTimer = setTimeout(() => {
-        if (this.gesture && this.gesture.kind === 'pending' && !this.gesture.moved) {
-          const ev = new CustomEvent('longpress', { detail: { x: e.clientX, y: e.clientY, ndc: this.ndc(e), pointerId: e.pointerId } });
+        if (!pan && this.gesture && this.gesture.kind === 'pending' && !this.gesture.moved) {
+          const ev = new CustomEvent('longpress', { cancelable: true, detail: { x: e.clientX, y: e.clientY, ndc: this.ndc(e), pointerId: e.pointerId } });
           this.dispatchEvent(ev);
           if (ev.defaultPrevented) this.gesture = { kind: 'external', id: e.pointerId };
         }
@@ -263,12 +276,7 @@ export class Controls extends EventTarget {
         const ndc = [((s.cx - r.left) / r.width) * 2 - 1, -((s.cy - r.top) / r.height) * 2 + 1];
         const f = g.dist / s.dist;
         if (!g.anchor || g.anchorAge++ > 12) {
-          const hit = this.pick ? this.pick(ndc[0], ndc[1]) : null;
-          g.anchor = hit ? hit.point.clone() : null;
-          if (hit && this.interiorDepth && f < 1) {
-            const depth = this.interiorDepth(hit, this.distance);
-            if (depth > 0 && hit.normal) g.anchor.addScaledVector(hit.normal, -depth);
-          }
+          g.anchor = this.anchorAt(...ndc);
           g.anchorAge = 0;
         }
         this.applyZoom(f, f > 1 ? null : g.anchor);

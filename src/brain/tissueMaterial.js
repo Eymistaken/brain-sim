@@ -11,6 +11,7 @@ export const shared = {
   uColorMode: { value: 0 },
   uDetail: { value: 1 },
   uHover: { value: -1 },
+  uContext: { value: 0 },
   uKeyDir: { value: new THREE.Vector3() }, uKeyColor: { value: new THREE.Color(1.55, 1.42, 1.3) },
   uFillDir: { value: new THREE.Vector3() }, uFillColor: { value: new THREE.Color(0.22, 0.27, 0.36) },
   uRimDir: { value: new THREE.Vector3() }, uRimColor: { value: new THREE.Color(0.55, 0.5, 0.55) },
@@ -67,6 +68,8 @@ uniform float uColorMode;
 uniform float uDetail;
 uniform float uOpacity;
 uniform float uGhost;
+uniform float uContext;
+uniform float uSelectionPass;
 uniform vec3 uLensCenter;
 uniform float uLensRadius;
 uniform float uLensStrength;
@@ -94,6 +97,8 @@ vec3 perturb(vec3 N, vec3 p, float freq, float amp, float fp) {
 
 void main() {
   if (vState.a < 0.004) discard;
+  if (uSelectionPass > 0.5 && vSel < 0.5) discard;
+  if (uSelectionPass < -0.5 && vSel >= 0.5) discard;
   vec3 N = normalize(vNormal);
   vec3 V = normalize(cameraPosition - vWorldPos);
   if (!gl_FrontFacing) N = -N;
@@ -225,7 +230,7 @@ void main() {
     float fr = pow(1.0 - NoV, 2.2);
     vec3 glass = mix(albedo * 0.5, vec3(0.75, 0.82, 0.9), 0.35) * (0.35 + fr * 1.5);
     col = mix(col, glass, uGhost);
-    alpha = mix(alpha, 0.03 + fr * 0.4 + edge * 0.6, uGhost);
+    alpha = mix(alpha, (0.03 + fr * 0.4 + edge * 0.6) * mix(1.0, 0.38, uContext), uGhost);
   }
   // ---------------------------------------------------------------- tissue lens (cellular zoom)
   if (uLensEnabled > 0.5 && uLensStrength > 0.0) {
@@ -244,7 +249,7 @@ void main() {
 #endif
 #if KIND == 4
   float frv = pow(1.0 - NoV, 2.0);
-  alpha *= mix(0.45, 0.9, frv);
+  alpha *= mix(mix(0.45, 0.9, frv), 1.0, uContext * inside);
 #endif
   alpha *= clamp(vState.a, 0.0, 1.0);
   fragColor = vec4(col, alpha);
@@ -260,6 +265,7 @@ export function createTissueMaterial(kind, opts = {}) {
       ...shared,
       uOpacity: { value: 1 },
       uGhost: { value: 0 },
+      uSelectionPass: { value: 0 },
       uLensEnabled: { value: kind === 'cortex' || kind === 'cerebellum' ? 1 : 0 },
       uGrabPoint: { value: new THREE.Vector3() },
       uGrabOffset: { value: new THREE.Vector3() },

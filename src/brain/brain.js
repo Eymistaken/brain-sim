@@ -71,6 +71,7 @@ export class Brain {
         entry.mesh.geometry.disposeBoundsTree?.();
         entry.mesh.geometry.dispose();
         entry.mesh.geometry = geo;
+        if (entry.context) entry.context.geometry = geo;
       }
       entry.data[lod] = d;
       entry.current = d;
@@ -141,24 +142,38 @@ export class Brain {
     this.stateTex.needsUpdate = true;
   }
 
-  pickables() {
-    const out = [];
-    for (const e of this.meshes.values()) if (e.mesh.visible && e.material.uniforms.uGhost.value < 0.5) out.push(e.mesh);
-    return out;
+  // Some atlases store many regions in one mesh. Draw the selected tissue
+  // with depth writes first, then reuse the same geometry for the glass.
+  splitContext(entry, enabled, opacity) {
+    if (enabled && !entry.context) {
+      const mat = createTissueMaterial(entry.kind, { transparent: true, depthWrite: false });
+      mat.uniforms = { ...entry.material.uniforms, uGhost: { value: 1 }, uSelectionPass: { value: -1 } };
+      entry.context = new THREE.Mesh(entry.mesh.geometry, mat);
+      entry.context.renderOrder = 5;
+      entry.mesh.parent.add(entry.context);
+    }
+    entry.material.uniforms.uSelectionPass.value = enabled ? 1 : 0;
+    if (entry.context) {
+      entry.context.visible = enabled && entry.mesh.visible;
+      entry.context.material.uniforms.uGhost.value = opacity;
+    }
   }
 
   raycast(raycaster, { includeGhost = false } = {}) {
+    const list = [];
     raycaster.firstHitOnly = true;
-    const list = includeGhost ? [...this.meshes.values()].filter((e) => e.mesh.visible).map((e) => e.mesh) : this.pickables();
+    for (const e of this.meshes.values()) {
+      if (!e.mesh.visible || (!includeGhost && e.material.uniforms.uGhost.value >= 0.5)) continue;
+      // A nearer face in a shared mesh may be hidden or transparent.
+      if (e.context?.visible || this.filtered) raycaster.firstHitOnly = false;
+      list.push(e.mesh);
+    }
     const hits = raycaster.intersectObjects(list, false);
     for (const h of hits) {
       const e = this.meshes.get(h.object.userData.meshId);
       const reg = e.current.region[h.face.a];
-      const vis = this.stateData[reg * 4 + 3];
-      if (vis < 5) continue;
-      if (e.kind === 'ventricle' && !includeGhost && hits.length > 1) {
-        // ventricles are see-through: allow picking only if nothing else is behind
-      }
+      if (this.stateData[reg * 4 + 3] < 5) continue;
+      if (!includeGhost && e.context?.visible && !this.stateData[reg * 4]) continue;
       const normal = h.face.normal.clone().transformDirection(h.object.matrixWorld);
       return { ...h, meshId: e.id, kind: e.kind, part: e.part, region: reg, normal };
     }

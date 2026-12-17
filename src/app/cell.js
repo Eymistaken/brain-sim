@@ -64,10 +64,15 @@ void main() {
   col += base * fres * 0.9;
   // lesson animation
   float sig = 0.0;
-  if (uStep < 0.5) { if (part == 1 || part == 7) sig = pow(max(0.0, sin(-vDist * 60.0 - uTime * 6.0)), 18.0) * 1.6; }
+  if (uStep < 0.0) sig = 0.0;
+  else if (uStep < 0.5) { if (part == 1 || part == 7) sig = pow(max(0.0, sin(-vDist * 60.0 - uStepT * 30.0)), 18.0) * 1.6; }
   else if (uStep < 1.5) { if (soma || part == 1) sig = smoothstep(-0.25, 0.0, vDist) * (0.4 + 0.6 * uStepT); }
-  else if (uStep < 2.5) { if (part == 8 || soma) sig = exp(-pow((vDist - uFront * 0.1) / 0.02, 2.0)) * 3.0 + (part == 8 ? 0.6 : 0.0); }
-  else if (uStep < 3.5) { if (part == 4 || part == 8) sig = exp(-pow((vDist - uFront) / 0.03, 2.0)) * 4.0; if (part == 2) sig = exp(-pow((vDist - uFront) / 0.03, 2.0)) * 2.0; }
+  else if (uStep < 2.5) { if (part == 8 || soma) sig = exp(-pow(abs(vDist - uFront * 0.1) / 0.02, 2.0)) * 3.0 + (part == 8 ? 0.6 : 0.0); }
+  else if (uStep < 3.5) {
+    float delta = (vDist - uFront) / 0.028;
+    if (part == 4 || part == 8) sig = exp(-delta * delta) * 5.0;
+    if (part == 2 || part == 3) sig = exp(-delta * delta) * 1.4;
+  }
   else { if (part == 5 || part == 2) sig = 0.6 + 0.6 * sin(uTime * 6.0); }
   col += vec3(1.0, 0.7, 0.35) * sig;
   col += base * emis + base * hl * (0.5 + 0.3 * sin(uTime * 4.0));
@@ -114,7 +119,7 @@ export class CellView {
   on(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
   emit(type) { for (const fn of this.listeners) fn(type, this); }
 
-  // pick the nearest large neuron under the pointer
+  // Rank visible cell bodies by screen-space error, ignoring instances behind the eye.
   tryPick(ndc) {
     const ray = this.app.ndcRay(ndc[0], ndc[1]).ray;
     const field = this.app.neurons;
@@ -129,11 +134,14 @@ export class CellView {
           p.setFromMatrixPosition(M).applyMatrix4(P.part.group.matrixWorld);
           const proto = field.prototypes[pi];
           const sc = new THREE.Vector3().setFromMatrixScale(M);
-          const r = proto.builder.soma.radius * Math.max(sc.x, sc.y) * 6 + this.app.engine.controls.distance * 0.02;
-          const d = ray.distanceToPoint(p);
-          if (d > r) continue;
-          const t = p.distanceTo(ray.origin);
-          if (!best || t < best.t) best = { t, P, pi, matrix: M.clone(), world: p.clone() };
+          const depth = p.clone().sub(ray.origin).dot(ray.direction);
+          if (depth <= 0) continue;
+          const pixels = this.app.engine.frame.pixels / depth;
+          const radius = proto.builder.soma.radius * Math.max(sc.x, sc.y) * pixels;
+          const error = ray.distanceToPoint(p) * pixels;
+          if (error > radius * 1.4 + 16) continue;
+          const score = error / (radius + 6);
+          if (!best || score < best.score) best = { score, P, pi, matrix: M.clone() };
         }
       });
     }
@@ -152,12 +160,13 @@ export class CellView {
       P.part.group.updateMatrixWorld();
       P.meshes.forEach((im, pi) => {
         if (!im.visible) return;
-        const bonus = field.prototypes[pi].type === preferType ? 0.55 : 1;
+        const preferred = field.prototypes[pi].type === preferType;
+        if (best?.preferred && !preferred) return;
         for (let i = 0; i < im.count; i++) {
           im.getMatrixAt(i, M);
           p.setFromMatrixPosition(M).applyMatrix4(P.part.group.matrixWorld);
-          const d = p.distanceTo(target) * bonus;
-          if (!best || d < best.d) best = { d, P, pi, matrix: M.clone() };
+          const d = p.distanceToSquared(target);
+          if (!best || (preferred && !best.preferred) || d < best.d) best = { preferred, d, P, pi, matrix: M.clone() };
         }
       });
     }
@@ -191,16 +200,78 @@ export class CellView {
     const t = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3();
     matrix.decompose(t, q, s);
     field.hidden = { part: P.part.id, x: t.x, y: t.y, z: t.z };
-    field.focusFade.value = 0.35;
+    field.focusFade.value = 0.12;
     field.rebuild();
     this.active = { proto, builder: B, holder, part: P.part, matrix: matrix.clone(), scale: s };
+    this.terminal = null;
     this.anchors = this.computeAnchors(B, proto);
+    this.axon = B.branches.filter(b => [PART.hillock, PART.myelin, PART.node].includes(b.part));
+    if (!this.axon.length) this.axon = B.branches.filter(b => b.part === PART.axon).slice(0, 1);
     this.app.select(null);
-    // frame the neuron
-    const c = this.app.engine.controls;
-    const center = new THREE.Vector3(0, proto.type === TYPE.pyramidal ? 0.12 : 0, 0).applyMatrix4(matrix).applyMatrix4(P.part.group.matrixWorld);
-    c.flyTo({ target: center, distance: Math.max(0.35, proto.extent * Math.max(s.x, s.y) * 1.6) });
     this.emit('open');
+    this.frameSubject(false, true);
+  }
+
+  world(local) {
+    return local.clone().applyMatrix4(this.active.matrix).applyMatrix4(this.active.part.group.matrixWorld);
+  }
+
+  // The same path distance drives the shader pulse and the tracking camera.
+  axonPoint(distance) {
+    const branch = this.axon.find(b => distance <= b.dist1) || this.axon.at(-1);
+    if (!branch) return new THREE.Vector3();
+    const u = THREE.MathUtils.clamp((distance - branch.dist0) / (branch.dist1 - branch.dist0), 0, 1);
+    const i = u * (branch.pts.length - 1), lo = Math.floor(i);
+    return branch.pts[lo].clone().lerp(branch.pts[Math.ceil(i)], i - lo);
+  }
+
+  frameSubject(refit = false, opening = false) {
+    const { controls: c, frame } = this.app.engine;
+    const { scale, builder } = this.active;
+    const stage = this.lesson?.stage;
+    const radius = builder.soma.radius * Math.max(scale.x, scale.y * builder.soma.stretch);
+    let target = this.world(new THREE.Vector3());
+    let span = radius * 9;
+    let yaw = c.yaw, pitch = c.pitch;
+    if (stage >= 4 && this.synapse) {
+      const r = this.synapse.R * scale.x;
+      target = this.synapse.group.position.clone();
+      target.y -= r * (stage === 4 ? 0.55 : 1.1);
+      span = r * (stage === 4 ? 4.3 : 2.65);
+      pitch = 0.06;
+      yaw = 0;
+    } else if (stage != null) {
+      // Look across the cell axis instead of down the axon.
+      const axis = this.world(new THREE.Vector3(0, 1, 0)).sub(target).normalize();
+      const side = c.direction.projectOnPlane(axis);
+      if (side.lengthSq() < 0.01) side.set(1, 0, 0).projectOnPlane(axis);
+      side.normalize();
+      yaw = Math.atan2(side.x, side.z);
+      pitch = Math.asin(THREE.MathUtils.clamp(side.y, -0.98, 0.98));
+      if (stage === 0 && this.anchors.dendrite) {
+        const dendrite = this.world(this.anchors.dendrite);
+        span = Math.max(radius * 7, dendrite.distanceTo(target) * 1.7);
+        target.lerp(dendrite, 0.44);
+      } else if (stage === 1) {
+        span = radius * 4.8;
+      } else if (stage === 2) {
+        const hill = this.world(this.anchors.hillock || this.axonPoint(0.015));
+        span = Math.max(radius * 3, target.distanceTo(hill) * 1.95);
+        target.lerp(hill, 0.74);
+      } else if (stage === 3) {
+        target = this.world(this.axonPoint(this.frontDistance()));
+        span = 0.19 * scale.y;
+      }
+    }
+    const distance = span * frame.pixels / Math.min(frame.width, frame.height);
+    this.manual = false;
+    c.flyTo({ target, distance: opening ? Math.min(c.distance, distance) : distance, yaw, pitch, duration: refit ? 0.32 : 0.72 });
+  }
+
+  frontDistance() {
+    const L = this.lesson;
+    const progress = L.t / LESSON[3].d;
+    return progress * (this.axon.at(-1)?.dist1 || this.active.proto.axonLength);
   }
 
   makeSpines(B) {
@@ -243,6 +314,13 @@ export class CellView {
       const bt = B.boutons.reduce((a, b) => (b.dist > a.dist ? b : a));
       out.terminal = bt.p.clone();
       this.terminal = bt;
+    }
+    if (!this.terminal) {
+      const end = B.branches.filter(b => b.part === PART.axon).at(-1);
+      if (end) {
+        this.terminal = { p: end.pts.at(-1), r: end.radii.at(-1) };
+        out.terminal = this.terminal.p.clone();
+      }
     }
     return out;
   }
@@ -325,43 +403,45 @@ export class CellView {
   startLesson() {
     this.lesson = { def: { name: 'Bir nöronda sinyal iletimi', stages: LESSON }, stage: 0, t: 0, playing: true, speed: 1, kind: 'cell' };
     this.enterStage();
-    this.emit('lesson');
   }
-  stop() { this.lesson = null; this.uniforms.uStep.value = -1; this.emit('lesson'); }
+  stop() {
+    this.lesson = null;
+    this.uniforms.uStep.value = -1;
+    if (this.synapse) this.synapse.group.visible = false;
+    this.active.holder.visible = true;
+    this.emit('lesson');
+    this.frameSubject();
+  }
   toggle() { if (this.lesson) { this.lesson.playing = !this.lesson.playing; this.emit('lesson'); } }
   setSpeed(s) { if (this.lesson) { this.lesson.speed = s; this.emit('lesson'); } }
-  step(d) { if (!this.lesson) return; this.lesson.stage = Math.max(0, Math.min(LESSON.length - 1, this.lesson.stage + d)); this.lesson.t = 0; this.enterStage(); this.emit('lesson'); }
-  goto(i) { if (!this.lesson) return; this.lesson.stage = i; this.lesson.t = 0; this.enterStage(); this.emit('lesson'); }
-  restart() { if (!this.lesson) return; this.lesson.stage = 0; this.lesson.t = 0; this.lesson.playing = true; this.enterStage(); this.emit('lesson'); }
+  step(d) { if (!this.lesson) return; this.lesson.stage = Math.max(0, Math.min(LESSON.length - 1, this.lesson.stage + d)); this.lesson.t = 0; this.enterStage(); }
+  goto(i) { if (!this.lesson) return; this.lesson.stage = i; this.lesson.t = 0; this.enterStage(); }
+  restart() { if (!this.lesson) return; this.lesson.stage = 0; this.lesson.t = 0; this.lesson.playing = true; this.enterStage(); }
 
   enterStage() {
     const st = LESSON[this.lesson.stage];
     this.uniforms.uStep.value = this.lesson.stage;
-    // at the synapse the whole cell would only crowd the view: show the terminal on its own
-    if (this.active) for (const m of this.active.holder.children) if (m.isMesh || m.isInstancedMesh) m.visible = !st.synapse;
+    if (st.synapse) this.buildSynapse();
+    this.active.holder.visible = !st.synapse || !this.synapse;
     if (this.synapse) this.synapse.group.visible = !!st.synapse;
-    if (st.synapse) {
-      this.buildSynapse();
-      if (this.synapse) {
-        this.synapse.t = 0;
-        const w = new THREE.Vector3();
-        this.synapse.group.getWorldPosition(w);
-        const k = this.synapse.group.scale.x;
-        w.y -= this.synapse.R * 1.2 * k;
-        this.app.engine.controls.flyTo({ target: w, distance: this.synapse.R * 13 * k, pitch: 0.12 });
-      }
-    } else if (this.lesson.stage <= 3 && this.active) {
-      const B = this.active.builder;
-      const focusLocal = this.lesson.stage === 3 && this.anchors.node ? this.anchors.node : this.lesson.stage === 2 && this.anchors.hillock ? this.anchors.hillock : new THREE.Vector3(0, 0.05, 0);
-      const w = focusLocal.clone().applyMatrix4(this.active.matrix).applyMatrix4(this.active.part.group.matrixWorld);
-      const dist = this.lesson.stage === 0 ? this.active.proto.extent * 1.5 : this.lesson.stage === 3 ? 0.35 : 0.12;
-      this.app.engine.controls.flyTo({ target: w, distance: dist * Math.max(this.active.scale.x, 0.8) });
-      void B;
-    }
+    // Render the caption and controls before measuring the available space.
+    this.emit('lesson');
+    this.frameSubject();
   }
 
   close(silent) {
     if (!this.active) return;
+    const geometries = new Set();
+    const materials = new Set();
+    const dispose = obj => {
+      if (obj.geometry) geometries.add(obj.geometry);
+      if (obj.material && obj.material !== this.matOpaque && obj.material !== this.matSoma) materials.add(obj.material);
+      if (obj.isInstancedMesh) obj.dispose();
+    };
+    this.group.traverse(dispose);
+    this.synapse?.group.traverse(dispose);
+    for (const geo of geometries) geo.dispose();
+    for (const mat of materials) mat.dispose();
     this.active.part.group.remove(this.group);
     this.group.clear();
     this.group.visible = false;
@@ -380,16 +460,22 @@ export class CellView {
     if (!this.active) { this.labelRoot.style.display = 'none'; return; }
     const L = this.lesson;
     if (L) {
-      const st = L.def.stages[L.stage];
+      let st = L.def.stages[L.stage];
       if (L.playing) {
         L.t += dt * L.speed;
         if (L.t > st.d) {
-          if (L.stage < L.def.stages.length - 1) { L.stage++; L.t = 0; this.enterStage(); this.emit('lesson'); }
+          if (L.stage < L.def.stages.length - 1) { L.stage++; L.t = 0; this.enterStage(); st = L.def.stages[L.stage]; }
           else { L.t = st.d; L.playing = false; this.emit('lesson'); }
         }
       }
       this.uniforms.uStepT.value = Math.min(1, L.t / st.d);
-      this.uniforms.uFront.value = L.stage === 3 ? (L.t / st.d) * (this.active.proto.axonLength || 0.8) : L.t * 0.4;
+      this.uniforms.uFront.value = L.stage === 3 ? this.frontDistance() : L.t * 0.4;
+      if (L.stage === 3 && !this.manual) {
+        const c = this.app.engine.controls;
+        const point = this.world(this.axonPoint(this.uniforms.uFront.value));
+        (c.anim ? c.anim.to.target : c.target).copy(point);
+        c.anchor.copy(point);
+      }
       // membrane potential readout (illustrative)
       const prev = L.stage > 0 ? L.def.stages[L.stage - 1].v : -70;
       let v = prev + (st.v - prev) * Math.min(1, L.t / (st.d * 0.6));
@@ -398,8 +484,8 @@ export class CellView {
       // synapse animation
       const S = this.synapse;
       if (S) {
-        if (L.stage >= 4) S.t += dt * L.speed;
-        const release = L.stage >= 4 ? Math.max(0, S.t - 0.8) : 0;
+        S.t = L.stage === 5 ? LESSON[4].d + L.t : L.t;
+        const release = L.stage >= 4 ? Math.max(0, S.t - 1.1) : 0;
         const M = new THREE.Matrix4();
         let n = 0;
         for (const d of S.ntData) {
@@ -428,7 +514,8 @@ export class CellView {
 
   renderLabels() {
     const root = this.labelRoot;
-    root.style.display = '';
+    root.style.display = this.app.labels.enabled && this.app.settings.labels ? '' : 'none';
+    const frame = this.app.engine.frame;
     const cam = this.app.engine.camera;
     const vw = this.app.engine.viewport.w, vh = this.app.engine.viewport.h;
     const items = [];
@@ -436,7 +523,11 @@ export class CellView {
     const focus = this.lesson ? LESSON[this.lesson.stage].focus : null;
     for (const [key, p] of Object.entries(this.anchors)) {
       if (this.synapse && this.lesson && this.lesson.stage >= 4 && key !== 'terminal') continue;
-      items.push({ key, w: p.clone().applyMatrix4(M) });
+      if (this.lesson?.stage === 3 && key === 'node' && this.axon.some(b => b.part === PART.node)) {
+        const d = this.frontDistance();
+        const node = this.axon.filter(b => b.part === PART.node).reduce((a, b) => Math.abs(a.dist0 - d) < Math.abs(b.dist0 - d) ? a : b);
+        items.push({ key, w: this.world(node.pts[0]) });
+      } else items.push({ key, w: p.clone().applyMatrix4(M) });
     }
     if (this.synapse && this.lesson && this.lesson.stage >= 4) {
       const g = this.synapse.group;
@@ -451,7 +542,7 @@ export class CellView {
     const cands = [];
     for (const it of items) {
       const v = it.w.clone().project(cam);
-      if (v.z > 1 || Math.abs(v.x) > 1 || Math.abs(v.y) > 1) continue;
+      if (v.z < -1 || v.z > 1 || Math.abs(v.x) > 1 || Math.abs(v.y) > 1) continue;
       const name = it.text || CELL_PARTS[it.key]?.name || it.key;
       const on = focus === it.key || (focus === 'dendrite' && it.key === 'apical');
       cands.push({ x: (v.x * 0.5 + 0.5) * vw, y: (-v.y * 0.5 + 0.5) * vh, name, on, w: name.length * 7.2 + 18 });
@@ -462,6 +553,7 @@ export class CellView {
       for (const [ox, oy, rot] of OFF) {
         const bx = ox < 0 ? c.x - c.w - 14 : c.x + ox, by = c.y + oy;
         const box = [bx - 3, by - 3, bx + c.w + 3, by + 25];
+        if (box[0] < frame.left || box[1] < frame.top || box[2] > frame.right || box[3] > frame.bottom) continue;
         if (placed.some((p) => box[0] < p[2] && box[2] > p[0] && box[1] < p[3] && box[3] > p[1])) continue;
         placed.push(box);
         const len = Math.hypot(ox < 0 ? 14 : ox, oy + 12) * 0.62;

@@ -1,3 +1,4 @@
+import { setFrame } from '../core/framing.js';
 import { ICON } from './icons.js';
 import { NODES, GLOSSARY, DATA_SOURCES, nodeForRegion } from '../data/anatomy.js';
 import { PROCESSES, PORTS } from '../data/processes.js';
@@ -25,6 +26,39 @@ export class UI {
     this.hinted = new Set();
     this.build();
     this.bind();
+    this.updateFrame();
+    const observer = new ResizeObserver(() => this.updateFrame(true));
+    for (const el of [app.canvas, this.fly, this.info, this.crumbs, this.cellcard, this.player]) observer.observe(el);
+  }
+
+  updateFrame(refit = false) {
+    const { engine, selection, cell } = this.app;
+    const { w, h } = engine.viewport;
+    const compact = w <= 760;
+    if (compact && this.flyout && selection && refit) {
+      this.openFlyout(null);
+      return;
+    }
+    const bounds = {};
+    const shown = el => !el.classList.contains('hidden') && el.offsetHeight > 0;
+    if (!this.hud.classList.contains('bare') && (selection || cell.active)) {
+      // Layout dimensions exclude the slide-in transforms, even on the first frame.
+      bounds.top = Math.max(this.top.offsetTop + this.top.offsetHeight, this.crumbs.offsetTop + this.crumbs.offsetHeight) + 6;
+      bounds.bottom = h - 12;
+      if (!compact) {
+        bounds.left = this.rail.offsetLeft + this.rail.offsetWidth + 6;
+        if (shown(this.fly)) bounds.left = this.fly.offsetLeft + this.fly.offsetWidth + 8;
+        for (const panel of [this.info, this.cellcard]) if (shown(panel)) bounds.right = panel.offsetLeft - 8;
+      }
+      for (const panel of compact ? [this.info, this.cellcard, this.player, this.fly] : [this.player]) {
+        if (shown(panel)) bounds.bottom = Math.min(bounds.bottom, panel.offsetTop - 8);
+      }
+    }
+    const before = engine.frame;
+    const next = engine.frame = setFrame(engine.camera, engine.viewport, bounds);
+    if (!refit || (before?.width === next.width && before?.height === next.height && before?.pixels === next.pixels)) return;
+    if (selection?.framed) this.app.focus(selection.node, selection.side, true);
+    if (cell.active && !cell.manual) cell.frameSubject(true);
   }
 
   // ---------------------------------------------------------------- markup helpers
@@ -123,7 +157,14 @@ export class UI {
     document.addEventListener('fullscreenchange', () => this.syncFull());
     document.addEventListener('webkitfullscreenchange', () => this.syncFull());
 
-    app.addEventListener('select', () => { this.renderInfo(); this.renderCrumbs(); if (this.flyout === 'structures') this.markTree(); });
+    app.addEventListener('select', () => {
+      if (app.selection && this.flyout && window.innerWidth <= 760) this.openFlyout(null);
+      this.renderInfo();
+      this.renderCrumbs();
+      if (this.flyout === 'structures') this.markTree();
+      if (this.flyout === 'view') this.renderView();
+      this.updateFrame();
+    });
     app.addEventListener('isolate', () => this.renderInfo(true));
     app.addEventListener('settings', () => { if (this.flyout === 'view') this.renderView(); });
     app.addEventListener('separate', (e) => {
@@ -137,8 +178,8 @@ export class UI {
       this.progress.style.opacity = p >= 1 ? '0' : '1';
     });
     app.addEventListener('frame', (e) => this.frame(e.detail));
-    app.signals.on((type) => this.renderPlayer(type));
-    app.cell.on((type) => { this.renderCell(type); this.renderPlayer(type); });
+    app.signals.on((type) => { this.renderPlayer(type); this.updateFrame(true); });
+    app.cell.on((type) => { this.renderCell(type); this.renderPlayer(type); this.updateFrame(); });
     this.renderCrumbs();
   }
 
@@ -152,7 +193,7 @@ export class UI {
     if (k === 'Escape') {
       if (!this.helpEl.classList.contains('hidden')) return this.helpEl.classList.add('hidden');
       if (this.flyout) return this.openFlyout(null);
-      if (app.cell.active) return app.cell.close();
+      if (app.cell.active) return this.cellcard.querySelector('.close').click();
       if (app.signals.process) return app.signals.stop();
       if (app.selection) return app.select(null);
       if (this.hud.classList.contains('bare')) return this.setBare(false);
@@ -165,8 +206,8 @@ export class UI {
       case 'ArrowRight': c.cancelMotion(); c.rotateBy(step, 0); break;
       case 'ArrowUp': c.cancelMotion(); c.rotateBy(0, step); break;
       case 'ArrowDown': c.cancelMotion(); c.rotateBy(0, -step); break;
-      case '+': case '=': c.zoomAt(0, 0, -0.35); break;
-      case '-': case '_': c.zoomAt(0, 0, 0.35); break;
+      case '+': case '=': c.zoomAt(...app.engine.frame.ndc, -0.35); break;
+      case '-': case '_': c.zoomAt(...app.engine.frame.ndc, 0.35); break;
       case 'r': case 'R': app.resetView(); break;
       case 'f': case 'F': this.toggleFullscreen(); break;
       case 'h': case 'H': this.setBare(!this.hud.classList.contains('bare')); break;
@@ -176,13 +217,14 @@ export class UI {
       case 'c': case 'C': { const m = ['natural', 'lobes', 'regions', 'function']; app.setColorMode(m[(m.indexOf(app.settings.colorMode) + 1) % m.length]); this.toast({ natural: 'Doğal doku', lobes: 'Loblara göre', regions: 'Bölgelere göre', function: 'İşleve göre' }[app.settings.colorMode]); break; }
       case 'e': case 'E': app.setSeparate(); break;
       case 'u': case 'U': app.goUp(); break;
-      case ' ': if (app.cell.lesson) app.cell.toggle(); else if (app.signals.process) app.signals.toggle(); e.preventDefault(); break;
+      case ' ': if (app.cell.lesson) app.cell.toggle(); else if (app.signals.process) app.signals.toggle(); else return; break;
       case '?': this.helpEl.classList.toggle('hidden'); break;
       case '1': app.view('front'); break; case '2': app.view('back'); break; case '3': app.view('left'); break;
       case '4': app.view('right'); break; case '5': app.view('top'); break; case '6': app.view('bottom'); break;
       case 'q': case 'Q': { const qs = ['low', 'medium', 'high']; app.setQuality(qs[(qs.indexOf(app.settings.quality) + 1) % 3]); this.toast('Grafik kalitesi: ' + { low: 'Düşük', medium: 'Orta', high: 'Yüksek' }[app.settings.quality]); break; }
       default: return;
     }
+    e.preventDefault();
   }
 
   // ---------------------------------------------------------------- general
@@ -195,8 +237,8 @@ export class UI {
 
   setBare(on) {
     this.hud.classList.toggle('bare', on);
-    this.app.settings.labels = on ? false : this.app.settings._labelsBefore ?? true;
-    if (on) this.app.settings._labelsBefore = this.app.settings.labels;
+    this.app.labels.enabled = !on;
+    this.updateFrame(true);
     const b = this.top.querySelector('[data-act=bare]');
     b.innerHTML = on ? ICON.hide : ICON.eye;
     b.classList.toggle('on', on);
@@ -256,11 +298,12 @@ export class UI {
     for (const b of this.rail.querySelectorAll('[data-fly]')) b.classList.toggle('on', b.dataset.fly === name);
     this.fly.classList.toggle('hidden', !name);
     document.body.classList.toggle('with-fly', !!name);
-    if (!name) return;
+    if (!name) { this.updateFrame(true); return; }
     if (window.innerWidth <= 760 && this.app.selection) this.app.select(null, null, { fly: false });
     if (name === 'structures') this.renderTree();
     if (name === 'processes') this.renderProcesses();
     if (name === 'view') this.renderView();
+    this.updateFrame(true);
   }
 
   renderTree() {
@@ -326,24 +369,36 @@ export class UI {
   diveToCells() {
     const app = this.app;
     if (app.signals.process) app.signals.stop();
-    app.select(null, null, { fly: false });
+    app.cell.close();
+    app.select(null);
     const reg = app.brain.regionById.get('ctx.precentral.L');
-    const p = app.regionWorld('ctx.precentral.L', 'anchor');
-    const nrm = new (p.constructor)(...reg.normal);
+    const p = app.regionWorld(reg.id, 'anchor');
+    const part = app.brain.parts.get(app.partOfRegion(reg.index));
+    const nrm = new (p.constructor)(...reg.normal).applyQuaternion(part.group.quaternion);
     const target = p.clone().addScaledVector(nrm, -1.3);
     const yaw = Math.atan2(nrm.x, nrm.z), pitch = Math.asin(Math.max(-0.95, Math.min(0.95, nrm.y)));
-    app.engine.controls.flyTo({ target, distance: 1.6, yaw, pitch, duration: 3.2 });
     this.toast('Motor korteksin içine iniliyor…', 2400);
-    const onArrive = () => {
-      app.engine.controls.removeEventListener('arrive', onArrive);
-      setTimeout(() => { app.neurons.rebuild(); if (app.cell.openNearest(0)) app.cell.startLesson(); }, 450);
-    };
-    app.engine.controls.addEventListener('arrive', onArrive);
+    app.engine.controls.flyTo({
+      target, distance: 1.6, yaw, pitch, duration: 2.4,
+      onArrive: () => {
+        // A canceled dive must never open a lesson on an unrelated camera flight.
+        const cortex = app.brain.meshes.get('cortex.L').mesh;
+        const visible = cortex.visible;
+        cortex.visible = true;
+        app.neurons.enabled = true;
+        app.neurons.rebuild();
+        const opened = app.cell.openNearest(0);
+        cortex.visible = visible;
+        app.applyToggles();
+        if (opened) app.cell.startLesson();
+        else this.toast('Bu konumda nöron bulunamadı. Yeniden deneyin.');
+      },
+    });
   }
 
   renderView() {
     const app = this.app;
-    const s = app.settings;
+    const s = { ...app.settings, peel: app.peeled };
     this.fly.querySelector('h2').textContent = 'Görünüm';
     const sc = this.fly.querySelector('.scroll');
     const seg = (key, opts) => `<div class="seg" data-seg="${key}">${opts.map(([v, t]) => `<button data-v="${v}" class="${s[key] === v ? 'on' : ''}">${t}</button>`).join('')}</div>`;
